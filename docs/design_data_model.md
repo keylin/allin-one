@@ -1,6 +1,6 @@
 # 技术方案: 个人内容系统的数据模型与存储模型
 
-> 版本: v1.3 | 日期: 2026-09-29 | 状态: v1.0（2026-09-23）经数字阿凡达 / 数据主权复核修订，决策见 the-one `_spec/决策记录.md` D12–D35；待实施（实施顺序见 §9）
+> 版本: v1.3.1 | 日期: 2026-11-29 | 状态: v1.0（2026-09-23）经数字阿凡达 / 数据主权-隐私革命复核修订，决策见 the-one `_spec/决策记录.md` D12–D36；待实施（实施顺序见 §9）
 
 ---
 
@@ -8,11 +8,16 @@
 
 allin-one 扩成全面的个人内容管理系统：图书馆、影视、文库、日记、备忘、书签、媒体文件、AI 会话，以及身体 / 财务 / 时空 / 环境等状态数据。本文档只定义**数据模型与存储模型**，是 `docs/audit_2026-09_architecture.md` 定下的"两条主线 + `content_items.kind`"约束的延伸；页面与领域功能各自另写 `design_<领域>.md`。
 
-**定位**：阿凡达（个人在数字世界的化身）= allin-one + the-one。allin-one 是感知与记录的一半，the-one 是认知与判断的一半；the-one 不是外部调用方（D12）。
+**定位**：阿凡达（个人在数字世界的化身）= allin-one + the-one。allin-one 是感知与记录的一半，the-one 是认知与判断的一半；the-one 不是外部调用方（D12）。这是一套单人自用系统，只在自己设备上部署，不平台化、不推广（D36）。
 
 **三条前提**（决策与理由见 the-one `_spec/决策记录.md`）：**先构建完整视图、用法边建边探索**；**可独立离线运行**，落地资源皆为自有副本、无"缓存可重拉"一类；**allin-one 存记录，the-one 存判断**，the-one 引用只写 `<类型>:<id>`，两边零共享存储。
 
-**检验标准：数据主权三原则**（D18）：关于我的数据，我拥有的不少于平台；平台对它的运用能力不超过我；处理服务可以随时替换，原始数据始终保留。任何模型决定先过这三条。
+**灵魂与检验标准：数据主权-隐私革命**（D18、D36）：
+- **对等**：我拥有关于我的数据，不能比相关公司拥有的关于我的数据少；
+- **平权**：我的数据我自己能运用的范畴，不能小于相关公司的使用范畴；
+- **自由**：我始终保留原始数据，随时可以选择其他服务来处理我的数据。
+
+任何模型决定先过这三条。
 
 ---
 
@@ -145,7 +150,7 @@ item_states      状态：content_id(PK)
                        观测：progress extra.position
                        extra
 item_events      事件：id content_id type at precision text note location external_id
-                       origin capture_id meta(jsonb) created_at
+                       origin capture_id target_id meta(jsonb) created_at
 item_links       关系：from_id to_id rel origin created_at meta
 captures         原件：id source_id captured_at sha256 mime size
 data_points      点：  id series source_id ts value meta(jsonb)
@@ -429,7 +434,7 @@ sequenceDiagram
 
 ## 10. 待定项
 
-截至 v1.3，本文档涉及的待定项均已定案（the-one `_spec/决策记录.md` D12–D35）。新的待定项记录在决策记录，拍板后回填本文档对应章节。
+截至 v1.3.1，本文档涉及的待定项均已定案（the-one `_spec/决策记录.md` D12–D36）。新的待定项记录在决策记录，拍板后回填本文档对应章节。
 
 ---
 
