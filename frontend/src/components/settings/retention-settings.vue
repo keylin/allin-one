@@ -1,6 +1,6 @@
 <script setup>
 import { ref } from 'vue'
-import { clearExecutions, clearCollections, previewCleanup, manualCleanup, getSettings } from '@/api/settings'
+import { clearCollections, previewCleanup, manualCleanup, getSettings } from '@/api/settings'
 import { useToast } from '@/composables/useToast'
 
 const props = defineProps({
@@ -25,8 +25,6 @@ const group = {
     { key: 'default_retention_days', label: '默认保留天数', type: 'number', description: '数据源未单独设置时的全局默认值（0 表示永久保留）' },
     { key: 'collection_retention_days', label: '采集记录保留天数', type: 'number', description: '超过此天数的已完成采集记录将被自动清理（0 表示永久保留）' },
     { key: 'collection_min_keep', label: '每个数据源最少保留记录数', type: 'number', description: '即使超过保留天数，也至少保留最新的 N 条记录' },
-    { key: 'execution_retention_days', label: '执行记录保留天数', type: 'number', description: '超过此天数的已完成执行记录将被自动清理（0 表示永久保留）' },
-    { key: 'execution_max_count', label: '执行记录数量上限', type: 'number', description: '超过上限的旧记录将被自动清理（0 表示不限制）' },
   ],
 }
 
@@ -35,7 +33,6 @@ function updateField(key, value) {
 }
 
 // ---- 手动清理 ----
-const clearingExecutions = ref(false)
 const clearingCollections = ref(false)
 const previewingCleanup = ref(false)
 const cleaningManually = ref(false)
@@ -47,29 +44,6 @@ function showConfirm(title, message, onConfirm) {
 
 function closeConfirm() {
   confirmDialog.value = { visible: false, title: '', message: '', onConfirm: null }
-}
-
-function handleClearExecutions() {
-  showConfirm(
-    '清理执行记录',
-    '将删除所有已完成、失败、已取消的执行记录及其步骤数据。正在运行和等待中的记录不受影响。确定继续？',
-    async () => {
-      closeConfirm()
-      clearingExecutions.value = true
-      try {
-        const res = await clearExecutions()
-        if (res.code === 0) {
-          toast.success(`已清理 ${res.data.deleted} 条执行记录`)
-        } else {
-          toast.error(res.message || '清理失败')
-        }
-      } catch (e) {
-        toast.error('清理失败: ' + (e.message || '网络错误'))
-      } finally {
-        clearingExecutions.value = false
-      }
-    }
-  )
 }
 
 function handleClearCollections() {
@@ -102,7 +76,7 @@ async function handlePreviewCleanup() {
     if (res.code === 0) {
       const delCount = res.data.content_to_delete ?? res.data.content_items ?? 0
       const compCount = res.data.content_to_compress ?? 0
-      const msg = `预计影响：\n• 删除无事件过期内容: ${delCount} 条\n• 压缩已读过期内容（保留标题与时间线）: ${compCount} 条\n• 采集记录: ${res.data.collection_records} 条\n• 执行记录: ${res.data.executions} 条`
+      const msg = `预计影响：\n• 删除无事件过期内容: ${delCount} 条\n• 压缩已读过期内容（保留标题与时间线）: ${compCount} 条\n• 采集记录: ${res.data.collection_records} 条`
       alert(msg)
     } else {
       toast.error(res.message || '预览失败')
@@ -246,28 +220,12 @@ function handleManualCleanup() {
         立即执行清理会根据上方配置的保留策略删除过期数据。清理前建议先点击「预览清理影响」查看将删除的记录数量。
       </p>
 
-      <!-- 旧的分别清理按钮（保留但收起） -->
+      <!-- 采集记录手动清理按钮 -->
       <details class="mt-4">
         <summary class="text-xs text-slate-500 cursor-pointer hover:text-slate-700 transition-colors">
-          高级选项：分别清理执行记录或采集记录
+          高级选项：清理采集运行记录
         </summary>
         <div class="mt-3 flex flex-wrap gap-3">
-          <button
-            class="px-4 py-2.5 text-sm font-medium text-rose-600 bg-white border border-rose-200 rounded-xl hover:bg-rose-50 hover:border-rose-300 active:bg-rose-100 disabled:opacity-50 transition-all duration-200"
-            :disabled="clearingExecutions"
-            @click="handleClearExecutions"
-          >
-            <span class="flex items-center gap-1.5">
-              <svg v-if="clearingExecutions" class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
-                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-              </svg>
-              <svg v-else class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-              </svg>
-              {{ clearingExecutions ? '清理中...' : '清理执行记录' }}
-            </span>
-          </button>
           <button
             class="px-4 py-2.5 text-sm font-medium text-rose-600 bg-white border border-rose-200 rounded-xl hover:bg-rose-50 hover:border-rose-300 active:bg-rose-100 disabled:opacity-50 transition-all duration-200"
             :disabled="clearingCollections"

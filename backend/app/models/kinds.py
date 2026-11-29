@@ -6,7 +6,7 @@
 
 规矩:
   - 内容的领域身份只看 `content_items.kind`，不得从 `source_type`、`mime`、`raw_data` 反推。
-  - 策略字段采用「预设 (STREAM / LIBRARY) + 差异」定义，消费方代码只读展开后的字段（pipeline / retention / in_feed），不判断预设名。
+  - 策略字段采用「预设 (STREAM / LIBRARY) + 差异」定义，消费方代码只读展开后的字段（retention / in_feed），不判断预设名。
   - 首批只登记有数据或闭环必需的 kind；远期领域在接入数据时再登记（D20）。
   - 本模块是叶子模块：不依赖 SQLAlchemy ORM，任何地方都可以安全导入。
 """
@@ -32,20 +32,18 @@ class ContentKind(str, Enum):
 
 @dataclass(frozen=True)
 class Policy:
-    pipeline: bool
     retention: str  # "period" | "forever"
     in_feed: bool
 
 
-STREAM = Policy(pipeline=True, retention="period", in_feed=True)
-LIBRARY = Policy(pipeline=False, retention="forever", in_feed=False)
+STREAM = Policy(retention="period", in_feed=True)
+LIBRARY = Policy(retention="forever", in_feed=False)
 
 
 @dataclass(frozen=True)
 class KindSpec:
     kind: ContentKind
     label: str
-    pipeline: bool
     retention: str                        # "period"（按保留期删除或压缩，允许 referenced）| "forever"（永不清理，资源须全部 landed）
     in_feed: bool                         # 是否进通用信息流口径
     state_vocab: tuple[str, ...] = ()     # set:status 合法取值
@@ -60,7 +58,6 @@ def _define(
     preset: Policy,
     *,
     label: str,
-    pipeline: bool | None = None,
     retention: str | None = None,
     in_feed: bool | None = None,
     state_vocab: tuple[str, ...] = (),
@@ -74,7 +71,6 @@ def _define(
     return KindSpec(
         kind=kind,
         label=label,
-        pipeline=preset.pipeline if pipeline is None else pipeline,
         retention=eff_retention,
         in_feed=preset.in_feed if in_feed is None else in_feed,
         state_vocab=state_vocab,
@@ -106,7 +102,6 @@ KINDS: dict[str, KindSpec] = {
             ContentKind.BRIEF,
             STREAM,
             label="简报",
-            pipeline=False,
             state_vocab=("read",),
             record_types=("opened",),
             search_fields=("title", "body"),

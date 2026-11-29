@@ -1,6 +1,5 @@
 <script setup>
-import { ref, computed, watch, toRef, onMounted, nextTick } from 'vue'
-import { listTemplates } from '@/api/pipeline-templates'
+import { ref, computed, watch, toRef, nextTick } from 'vue'
 import { useScrollLock } from '@/composables/useScrollLock'
 import { asConfigObject } from '@/utils/config'
 import FinancePresetPicker from '@/components/finance-preset-picker.vue'
@@ -42,7 +41,6 @@ const isUserCategory = computed(() => {
   return ['user.note', 'file.upload', 'system.notification'].includes(form.value.source_type)
 })
 
-const templates = ref([])
 const form = ref(getDefaultForm())
 
 // 结构化配置（替代 config_json 文本框）
@@ -63,7 +61,6 @@ function getDefaultForm() {
     schedule_mode: 'auto',
     schedule_interval_override: null,
     calculated_interval: null,
-    pipeline_template_id: '',
     config_json: '',
     credential_id: '',
     auto_cleanup_enabled: false,
@@ -174,7 +171,6 @@ watch(() => props.visible, async (val) => {
       loadingSource = true
       form.value = {
         ...getDefaultForm(), ...props.source,
-        pipeline_template_id: props.source.pipeline_template_id || '',
         credential_id: props.source.credential_id || '',
       }
       configForm.value = deserializeConfig(props.source.config_json, props.source.source_type)
@@ -212,17 +208,9 @@ watch(() => form.value.source_type, (newType) => {
   }
 })
 
-onMounted(async () => {
-  try {
-    const res = await listTemplates()
-    if (res.code === 0) templates.value = res.data
-  } catch { /* ignore */ }
-})
-
 function handleSubmit() {
   if (!form.value.name.trim()) return
   const data = { ...form.value }
-  if (!data.pipeline_template_id) data.pipeline_template_id = null
   if (!data.credential_id) data.credential_id = null
   if (!data.url) data.url = null
   if (!data.description) data.description = null
@@ -569,16 +557,6 @@ const sectionClass = 'space-y-4 p-4 bg-slate-50/50 rounded-xl border border-slat
         <div>
           <label :class="labelClass">描述</label>
           <textarea v-model="form.description" rows="2" :class="[inputClass, 'resize-none']" placeholder="可选描述"></textarea>
-        </div>
-
-        <!-- 后置处理模板 -->
-        <div>
-          <label :class="labelClass">后置处理流水线</label>
-          <select v-model="form.pipeline_template_id" :class="selectClass">
-            <option value="">不绑定（仅自动预处理）</option>
-            <option v-for="t in templates" :key="t.id" :value="t.id">{{ t.name }}</option>
-          </select>
-          <p class="mt-1 text-xs text-slate-400">预处理（媒体下载）自动执行，此处配置后续的分析、翻译、推送等</p>
         </div>
 
         <!-- 高级设置（折叠面板） -->

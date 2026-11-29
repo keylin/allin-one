@@ -94,10 +94,7 @@ class SourceConfig(Base):
     hotspot_level = Column(String, nullable=True)
     hotspot_detected_at = Column(DateTime, nullable=True)
 
-    # 流水线与凭证绑定
-    pipeline_template_id = Column(
-        String, ForeignKey("pipeline_templates.id", ondelete="SET NULL"), nullable=True
-    )
+    # 配置与凭证绑定
     config_json = Column(JSONB)
     credential_id = Column(
         String, ForeignKey("platform_credentials.id", ondelete="SET NULL"), nullable=True
@@ -183,8 +180,8 @@ class ContentItem(Base):
     pipeline_status = Column(
         String,
         nullable=False,
-        default=PipelineItemStatus.PENDING.value,
-        server_default=PipelineItemStatus.PENDING.value,
+        default=PipelineItemStatus.READY.value,
+        server_default=PipelineItemStatus.READY.value,
     )
 
     published_at = Column(DateTime, nullable=True)
@@ -197,9 +194,6 @@ class ContentItem(Base):
     # Relationships
     source = relationship("SourceConfig", back_populates="content_items")
     capture = relationship("Capture")
-    pipeline_executions = relationship(
-        "PipelineExecution", back_populates="content", cascade="all, delete-orphan"
-    )
     assets = relationship(
         "Asset", back_populates="content", cascade="all, delete-orphan"
     )

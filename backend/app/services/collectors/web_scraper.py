@@ -83,7 +83,7 @@ class ScraperCollector(BaseCollector):
                     external_id=external_id,
                     url=abs_link or source.url,
                     author=author,
-                    pipeline_status=ContentStatus.PENDING.value,
+                    pipeline_status=ContentStatus.READY.value,
                     published_at=None,  # 网页抓取通常无时间戳
                 )
 

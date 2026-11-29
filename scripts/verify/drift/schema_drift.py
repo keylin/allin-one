@@ -16,9 +16,8 @@ from sqlalchemy import inspect as sa_inspect
 import app.models  # noqa: F401  注册全部模型
 from app.core.database import Base
 
-# 没被 app.models.__init__ 导入、但属于本应用的模型模块也要注册进来
-for _mod in ("pipeline", "credential", "sync_progress",
-             "system_setting", "prompt_template", "content"):
+# 确保本应用的全部模型模块都已注册
+for _mod in ("credential", "sync_progress", "system_setting", "content"):
     __import__(f"app.models.{_mod}")
 
 TABLE_NOTES = {
@@ -32,10 +31,6 @@ TABLE_NOTES = {
     "data_points": "时序点。没有主语的时间序列（金融指标、健康、环境等），序列登记于 `app/models/series_registry.py`。",
     "collection_records": "采集型数据源的运行记录，同时是智能调度算法的输入。",
     "sync_task_progress": "同步的运行记录与进度通道：内置同步（手动 / 自动）与外部推送都写，`options_json._trigger` 区分。",
-    "pipeline_templates": "流水线模板：显式定义全部步骤。",
-    "pipeline_executions": "流水线执行记录。",
-    "pipeline_steps": "流水线步骤执行记录。",
-    "prompt_templates": "提示词模板。",
     "platform_credentials": "平台凭证（`credential_data` Fernet 加密）。",
     "system_settings": "键值配置。含 `content.filters` 等 JSON 业务对象。",
 }

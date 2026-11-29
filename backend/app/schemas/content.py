@@ -101,9 +101,7 @@ class ContentSubmit(BaseModel):
     content: Optional[str] = None
     url: Optional[str] = None
     kind: Optional[str] = None
-    pipeline_template_id: Optional[str] = None
 
 
 class ContentSubmitResponse(BaseModel):
     content_id: str
-    pipeline_execution_id: Optional[str] = None

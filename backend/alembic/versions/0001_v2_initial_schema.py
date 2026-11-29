@@ -37,34 +37,6 @@ def upgrade() -> None:
     op.create_index("ix_credential_platform", "platform_credentials", ["platform"], unique=False)
 
     op.create_table(
-        "pipeline_templates",
-        sa.Column("id", sa.String(), nullable=False),
-        sa.Column("name", sa.String(), nullable=False),
-        sa.Column("description", sa.Text(), nullable=True),
-        sa.Column("steps_config", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
-        sa.Column("is_builtin", sa.Boolean(), nullable=True),
-        sa.Column("is_active", sa.Boolean(), nullable=True),
-        sa.Column("created_at", sa.DateTime(), nullable=True),
-        sa.Column("updated_at", sa.DateTime(), nullable=True),
-        sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("name", name="pipeline_templates_name_key"),
-    )
-
-    op.create_table(
-        "prompt_templates",
-        sa.Column("id", sa.String(), nullable=False),
-        sa.Column("name", sa.String(), nullable=False),
-        sa.Column("template_type", sa.String(), nullable=True),
-        sa.Column("system_prompt", sa.Text(), nullable=True),
-        sa.Column("user_prompt", sa.Text(), nullable=False),
-        sa.Column("output_format", sa.Text(), nullable=True),
-        sa.Column("is_default", sa.Boolean(), nullable=True),
-        sa.Column("created_at", sa.DateTime(), nullable=True),
-        sa.Column("updated_at", sa.DateTime(), nullable=True),
-        sa.PrimaryKeyConstraint("id"),
-    )
-
-    op.create_table(
         "system_settings",
         sa.Column("key", sa.String(), nullable=False),
         sa.Column("value", sa.Text(), nullable=True),
@@ -89,7 +61,6 @@ def upgrade() -> None:
         sa.Column("periodicity_updated_at", sa.DateTime(), nullable=True),
         sa.Column("hotspot_level", sa.String(), nullable=True),
         sa.Column("hotspot_detected_at", sa.DateTime(), nullable=True),
-        sa.Column("pipeline_template_id", sa.String(), nullable=True),
         sa.Column("config_json", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
         sa.Column("credential_id", sa.String(), nullable=True),
         sa.Column("auto_cleanup_enabled", sa.Boolean(), nullable=True),
@@ -100,7 +71,6 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(), nullable=True),
         sa.Column("updated_at", sa.DateTime(), nullable=True),
         sa.ForeignKeyConstraint(["credential_id"], ["platform_credentials.id"], ondelete="SET NULL"),
-        sa.ForeignKeyConstraint(["pipeline_template_id"], ["pipeline_templates.id"], ondelete="SET NULL"),
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index("ix_source_credential_id", "source_configs", ["credential_id"], unique=False)
@@ -138,7 +108,7 @@ def upgrade() -> None:
         sa.Column("raw_data", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
         sa.Column("body", sa.Text(), nullable=True),
         sa.Column("analysis_result", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
-        sa.Column("pipeline_status", sa.String(), server_default="pending", nullable=False),
+        sa.Column("pipeline_status", sa.String(), server_default="ready", nullable=False),
         sa.Column("published_at", sa.DateTime(), nullable=True),
         sa.Column("collected_at", sa.DateTime(), nullable=True),
         sa.Column("title_hash", sa.BigInteger(), nullable=True),
@@ -358,58 +328,9 @@ def upgrade() -> None:
     op.create_index("ix_sync_progress_source_status", "sync_task_progress", ["source_id", "status"], unique=False)
     op.create_index("ix_sync_progress_created", "sync_task_progress", ["created_at"], unique=False)
 
-    op.create_table(
-        "pipeline_executions",
-        sa.Column("id", sa.String(), nullable=False),
-        sa.Column("content_id", sa.String(), nullable=False),
-        sa.Column("source_id", sa.String(), nullable=True),
-        sa.Column("template_id", sa.String(), nullable=True),
-        sa.Column("template_name", sa.String(), nullable=True),
-        sa.Column("status", sa.String(), nullable=True),
-        sa.Column("current_step", sa.Integer(), nullable=True),
-        sa.Column("total_steps", sa.Integer(), nullable=True),
-        sa.Column("trigger_source", sa.String(), nullable=True),
-        sa.Column("error_message", sa.Text(), nullable=True),
-        sa.Column("started_at", sa.DateTime(), nullable=True),
-        sa.Column("completed_at", sa.DateTime(), nullable=True),
-        sa.Column("created_at", sa.DateTime(), nullable=True),
-        sa.ForeignKeyConstraint(["content_id"], ["content_items.id"], ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["source_id"], ["source_configs.id"], ondelete="SET NULL"),
-        sa.ForeignKeyConstraint(["template_id"], ["pipeline_templates.id"], ondelete="SET NULL"),
-        sa.PrimaryKeyConstraint("id"),
-    )
-    op.create_index("ix_pexec_content_id", "pipeline_executions", ["content_id"], unique=False)
-    op.create_index("ix_pexec_source_id", "pipeline_executions", ["source_id"], unique=False)
-    op.create_index("ix_pexec_status", "pipeline_executions", ["status"], unique=False)
-    op.create_index("ix_pexec_created_at", "pipeline_executions", ["created_at"], unique=False)
-
-    op.create_table(
-        "pipeline_steps",
-        sa.Column("id", sa.String(), nullable=False),
-        sa.Column("pipeline_id", sa.String(), nullable=False),
-        sa.Column("step_index", sa.Integer(), nullable=False),
-        sa.Column("step_type", sa.String(), nullable=False),
-        sa.Column("step_config", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
-        sa.Column("is_critical", sa.Boolean(), nullable=True),
-        sa.Column("status", sa.String(), nullable=True),
-        sa.Column("input_data", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
-        sa.Column("output_data", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
-        sa.Column("error_message", sa.Text(), nullable=True),
-        sa.Column("retry_count", sa.Integer(), nullable=True),
-        sa.Column("started_at", sa.DateTime(), nullable=True),
-        sa.Column("completed_at", sa.DateTime(), nullable=True),
-        sa.Column("created_at", sa.DateTime(), nullable=True),
-        sa.ForeignKeyConstraint(["pipeline_id"], ["pipeline_executions.id"], ondelete="CASCADE"),
-        sa.PrimaryKeyConstraint("id"),
-    )
-    op.create_index("ix_pstep_pipeline_id", "pipeline_steps", ["pipeline_id"], unique=False)
-    op.create_index("ix_pstep_status", "pipeline_steps", ["status"], unique=False)
-
 
 def downgrade() -> None:
     for tbl in (
-        "pipeline_steps",
-        "pipeline_executions",
         "sync_task_progress",
         "collection_records",
         "data_points",
@@ -421,8 +342,6 @@ def downgrade() -> None:
         "captures",
         "source_configs",
         "system_settings",
-        "prompt_templates",
-        "pipeline_templates",
         "platform_credentials",
     ):
         op.drop_table(tbl)

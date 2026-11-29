@@ -401,10 +401,10 @@ sequenceDiagram
 - 一个共享检索服务，REST、MCP、`intel-query` 共用；各领域不得单独实现。检索字段由 `kinds.search_fields` 决定，范围含事件中我写的文字（观看感想、批注、备忘、研判结论）（D25）。
 - 引擎：`ILIKE` + `pg_trgm`。检索接口固定，引擎可换（索引为派生品）。升级条件：导入 `archive/` 与日记后实测，常用查询超过 1 秒再在 pg_bigm、zhparser、语义检索中选。
 
-### 8.7 反射流水线
+### 8.7 异步处理与派生分析（修订 D24、D38）
 
-- LLM 步骤默认不启用；非 LLM 处理（正文抽取、去重、语言识别、媒体本地化）照常（D24）。出现具体使用拉动再开，优先按需计算，不对全量批量处理。
-- 任何 LLM 产出写入 `analysis_result` 必带产出者（§3.1）。
+- 通用 JSON 步骤编排流水线（`pipeline_templates` / `pipeline_executions` / `pipeline_steps` / `prompt_templates`）已裁撤（D38）：普通采集与录入条目入库即为 `ready`；正文提取与 SimHash 去重在采集入库时同步完成；全文抓取与资源本地化由收藏晋升（`services/promotion.py`）和手动视频下载直接通过 Procrastinate 任务执行，`content_items.pipeline_status` 仅表达异步落地状态（`processing` → `ready` / `failed`）。
+- 任何按需 LLM 产出写入 `analysis_result` 仍须带产出者 `{model, model_version, prompt_version, produced_at}`（§3.1、D24）。
 
 ### 8.8 接口
 

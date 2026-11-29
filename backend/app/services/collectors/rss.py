@@ -63,7 +63,7 @@ class RSSCollector(BaseCollector):
                 url=url,
                 author=entry.get("author"),
                 raw_data=raw_dict,
-                pipeline_status=PipelineItemStatus.PENDING.value,
+                pipeline_status=PipelineItemStatus.READY.value,
                 published_at=self._parse_published(entry),
             )
             try:

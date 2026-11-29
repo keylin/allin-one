@@ -10,8 +10,8 @@
 |---|---|---|
 | 内容 | RSS / 播客 / 网页抓取等时效性内容 | 影视、电子书、书签、笔记、上传文件、同步来的视频 |
 | 进入方式 | **采集**（Collector，增量追加，可调度） | **同步**（内置 Syncer 全量对账 / 外部推送）或手工添加 |
-| 后续处理 | 可选流水线（模板显式定义步骤） | 不进流水线，直接 READY；元数据补全各领域自理 |
-| 清理 | 按保留期自动清理，收藏 / 有笔记 / 媒体已收藏的受保护 | **永不自动清理** |
+| 后续处理 | 入库即 READY；手动收藏触发 `post -> doc` 异步晋升落地 | 入库即 READY；元数据补全各领域自理 |
+| 清理 | 按保留期自动清理，收藏 / 有笔记 / 被引用条目受保护 | **永不自动清理** |
 
 - **内容的领域身份与策略只看 `backend/app/models/kinds.py`（`content_items.kind`）**：7 个首批领域（`post` / `doc` / `film` / `book` / `note` / `brief` / `file`）共享一张 `content_items` 表，各自的保留期、状态词表、事件词表、检索字段与收藏晋升规则（`post -> doc`）全部声明在 `kinds.py` 注册表。禁止从 `source_type`、媒体 MIME 或 `raw_data` 的键去反推领域身份。
 - **事件为真相，状态为投影**：一切用户表态与互动事实只追加写入 `item_events`（修改与撤销走 `amend` / `retract`，绝不原地 UPDATE/DELETE），`item_states` 的表态字段由 `services/item_events.py` 按优先级（`manual`/`avatar:*` > `sync:*`）确定性投影生成；观测字段（`progress` / `extra.position`）直接写 `item_states`。
@@ -20,7 +20,7 @@
 - **信息流口径统一带 `FEED_SCOPE`**：通用内容列表（未指定 `kind` 时）、未读数、仪表盘默认作用域均读取 `kinds.py` 中 `in_feed=True` 的类型。
 - **关于「源类型」的知识只在 `backend/app/models/source_types.py` 定义一次**：执行器（collector / syncer / push / none）、默认 kind、能否调度、是否需凭证、所属领域、自动同步间隔、是否已实现。新增源类型 = 在注册表加一条 + 写执行器；禁止在别处自维护类型名单或按 `sync.` 前缀判断。`COLLECTOR_MAP` / `SYNC_FETCHERS` 在导入时与注册表对账。
 - **「能不能采集」由注册表在入口处强制**：调度器、采集任务、采集端点对非采集型数据源一律拒绝（400），不写采集记录、不动调度状态。同步型由同步面板 / 自动同步驱动，运行记录在 `sync_task_progress`（内置同步、外部推送都写）；采集型的运行记录在 `collection_records`，它同时是调度算法的输入。
-- **数据源与流水线解耦**: 数据源只管「从哪来」，流水线只管「怎么处理」，通过 `source.pipeline_template_id` FK 绑定；流水线步骤全部来自模板，Orchestrator 不自动注入，无模板绑定时内容直接 READY。
+- **异步任务取代通用步骤编排器（D38）**: 通用 JSON 模板编排流水线（`pipeline_templates` / `pipeline_executions` / `pipeline_steps` / `prompt_templates`）已裁撤；普通采集与录入直接入库为 `READY`，全文抓取与资源落地由收藏晋升（`services/promotion.py`）和手动视频下载直接通过 Procrastinate `pipeline` 队列任务执行。
 - **全文抓取分级**: L1 HTTP → L2 Crawl4AI → L3 Browserless，按需升级。
 - **时序数据走 `data_points`**：无主语的时间序列（金融指标等）登记于 `backend/app/models/series_registry.py`，统一写 `data_points` 列式表、不产出 `ContentItem`。
 - **数据目录**: `data/` 在项目根目录（非 backend/data/），backend 和 worker 共享同一挂载

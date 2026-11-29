@@ -7,7 +7,6 @@
 from sqlalchemy.orm import Session
 
 from app.models.content import SourceConfig, SourceType, SourceCategory, get_source_category  # noqa: F401
-from app.models.pipeline import PipelineTemplate
 
 
 def validate_source_type(source_type: str) -> str | None:
@@ -30,16 +29,6 @@ def validate_source_config(source_type: str, url: str | None, config_json: dict 
     elif source_type == "podcast.apple":
         if not config.get("apple_podcast_url") and not config.get("podcast_id"):
             return "Apple Podcasts 数据源必须提供 apple_podcast_url 或 podcast_id"
-    return None
-
-
-def validate_template_exists(pipeline_template_id: str | None, db: Session) -> str | None:
-    """校验 pipeline_template_id 是否存在，返回错误信息或 None"""
-    if not pipeline_template_id:
-        return None
-    tpl = db.get(PipelineTemplate, pipeline_template_id)
-    if not tpl:
-        return f"Pipeline template '{pipeline_template_id}' not found"
     return None
 
 

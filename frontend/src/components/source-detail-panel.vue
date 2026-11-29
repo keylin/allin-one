@@ -144,10 +144,6 @@ const displayUrl = computed(() => {
           <span v-else class="text-sm text-slate-400">-</span>
         </div>
         <div class="bg-slate-50 rounded-xl p-4">
-          <span class="text-xs text-slate-400 block mb-1">流水线模板</span>
-          <span class="text-sm text-slate-700 font-medium">{{ source.pipeline_template_name || '未绑定' }}</span>
-        </div>
-        <div class="bg-slate-50 rounded-xl p-4">
           <span class="text-xs text-slate-400 block mb-1">最近采集</span>
           <span class="text-sm text-slate-700">{{ formatTime(source.last_collected_at) }}</span>
         </div>

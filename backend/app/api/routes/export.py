@@ -24,7 +24,7 @@ router = APIRouter()
 _EXPORT_FIELDS = [
     "name", "source_type", "url", "description",
     "schedule_enabled", "schedule_mode", "schedule_interval_override",
-    "pipeline_template_id", "config_json", "credential_id",
+    "config_json", "credential_id",
     "auto_cleanup_enabled", "retention_days", "is_active",
 ]
 
@@ -74,20 +74,6 @@ async def import_full(
         if not isinstance(sources_data, list):
             return error_response(400, "无效的备份文件格式：sources 必须是数组")
 
-        # 预检所有引用的 pipeline_template_id，一次查询
-        from app.models.pipeline import PipelineTemplate
-        template_ids = {
-            item.get("pipeline_template_id")
-            for item in sources_data
-            if item.get("pipeline_template_id")
-        }
-        existing_templates: set[str] = set()
-        if template_ids:
-            rows = db.query(PipelineTemplate.id).filter(
-                PipelineTemplate.id.in_(template_ids)
-            ).all()
-            existing_templates = {r[0] for r in rows}
-
         created = 0
         skipped = 0
         warnings: list[str] = []
@@ -125,14 +111,6 @@ async def import_full(
                     skipped += 1
                     continue
 
-                # 验证 pipeline_template_id
-                pipeline_template_id = item.get("pipeline_template_id")
-                if pipeline_template_id and pipeline_template_id not in existing_templates:
-                    warnings.append(
-                        f"流水线模板 {pipeline_template_id} 不存在，已置为空 (source: {name})"
-                    )
-                    pipeline_template_id = None
-
                 source = SourceConfig(
                     name=(name or "")[:200],
                     source_type=source_type,
@@ -142,7 +120,6 @@ async def import_full(
                     schedule_enabled=item.get("schedule_enabled", True) if schedulable else False,
                     schedule_mode=item.get("schedule_mode", "auto") if schedulable else "manual",
                     schedule_interval_override=item.get("schedule_interval_override"),
-                    pipeline_template_id=pipeline_template_id,
                     config_json=item.get("config_json"),
                     credential_id=item.get("credential_id"),
                     auto_cleanup_enabled=item.get("auto_cleanup_enabled", False),

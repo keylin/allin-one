@@ -92,8 +92,6 @@ const groups = [
       { key: 'default_retention_days', type: 'number' },
       { key: 'collection_retention_days', type: 'number' },
       { key: 'collection_min_keep', type: 'number' },
-      { key: 'execution_retention_days', type: 'number' },
-      { key: 'execution_max_count', type: 'number' },
     ],
   },
   {

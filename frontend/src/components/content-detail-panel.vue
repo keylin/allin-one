@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
-import { getContent, analyzeContent } from '@/api/content'
+import { getContent } from '@/api/content'
 import JsonTreeViewer from '@/components/json-tree-viewer.vue'
 import IframeVideoPlayer from '@/components/iframe-video-player.vue'
 import MarkdownIt from 'markdown-it'
@@ -11,11 +11,10 @@ const props = defineProps({
   contentId: { type: String, default: null },
 })
 
-const emit = defineEmits(['favorite', 'analyzed', 'navigate'])
+const emit = defineEmits(['favorite', 'navigate'])
 
 const content = ref(null)
 const loading = ref(false)
-const analyzing = ref(false)
 const videoError = ref(false)
 const activeTab = ref('read') // 'read' | 'analysis' | 'original' | 'raw'
 
@@ -249,19 +248,6 @@ function navigateToDuplicate(id) {
   emit('navigate', id)
 }
 
-
-async function handleAnalyze() {
-  if (!props.contentId || analyzing.value) return
-  analyzing.value = true
-  try {
-    await analyzeContent(props.contentId)
-    await loadContent()
-    emit('analyzed', props.contentId)
-  } finally {
-    analyzing.value = false
-  }
-}
-
 function handleFavorite() {
   if (!props.contentId) return
   if (content.value) content.value.is_favorited = !content.value.is_favorited
@@ -436,13 +422,6 @@ defineExpose({ content })
     <!-- Bottom action bar -->
     <div class="flex items-center justify-between px-6 py-3 border-t border-slate-100 shrink-0 bg-white">
       <div class="flex items-center gap-2">
-        <button
-          class="px-4 py-2 text-sm font-medium text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors disabled:opacity-40"
-          :disabled="analyzing"
-          @click="handleAnalyze"
-        >
-          {{ analyzing ? '分析中...' : '重新分析' }}
-        </button>
         <button
           class="px-4 py-2 text-sm font-medium rounded-lg transition-colors"
           :class="content.is_favorited ? 'text-amber-600 hover:bg-amber-50' : 'text-slate-500 hover:bg-slate-100'"

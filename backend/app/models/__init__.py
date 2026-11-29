@@ -12,7 +12,5 @@ from app.models.content import (  # noqa: F401
     ItemState,
     SourceConfig,
 )
-from app.models.pipeline import PipelineExecution, PipelineStep, PipelineTemplate  # noqa: F401
-from app.models.prompt_template import PromptTemplate  # noqa: F401
 from app.models.sync_progress import SyncTaskProgress  # noqa: F401
 from app.models.system_setting import SystemSetting  # noqa: F401

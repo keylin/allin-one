@@ -13,7 +13,6 @@ class SourceCreate(BaseModel):
     schedule_enabled: Optional[bool] = True
     schedule_mode: Optional[str] = "auto"
     schedule_interval_override: Optional[int] = None
-    pipeline_template_id: Optional[str] = None
     config_json: Any = None  # JSONB
     credential_id: Optional[str] = None
     auto_cleanup_enabled: Optional[bool] = False
@@ -28,7 +27,6 @@ class SourceUpdate(BaseModel):
     schedule_enabled: Optional[bool] = None
     schedule_mode: Optional[str] = None
     schedule_interval_override: Optional[int] = None
-    pipeline_template_id: Optional[str] = None
     config_json: Any = None  # JSONB
     credential_id: Optional[str] = None
     is_active: Optional[bool] = None
@@ -52,8 +50,6 @@ class SourceResponse(BaseModel):
     schedule_mode: str = "auto"
     schedule_interval_override: Optional[int] = None
     calculated_interval: Optional[int] = None
-    pipeline_template_id: Optional[str] = None
-    pipeline_template_name: Optional[str] = None
     config_json: Any = None  # JSONB
     credential_id: Optional[str] = None
     auto_cleanup_enabled: bool = False

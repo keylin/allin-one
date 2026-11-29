@@ -100,7 +100,7 @@ class GenericAccountCollector(BaseCollector):
                 url=entry.get(url_field),
                 author=entry.get(author_field) if author_field else None,
                 raw_data=entry,
-                pipeline_status=ContentStatus.PENDING.value,
+                pipeline_status=ContentStatus.READY.value,
                 published_at=published_at,
             )
             try:

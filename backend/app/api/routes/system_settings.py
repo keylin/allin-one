@@ -111,41 +111,6 @@ class ClearRecordsRequest(BaseModel):
     before_days: Optional[int] = None  # 清理 N 天前的记录；不传则清理全部已终态记录
 
 
-@router.post("/clear-executions")
-def clear_executions(body: ClearRecordsRequest = ClearRecordsRequest(), db: Session = Depends(get_db)):
-    """手动清理执行记录 — 删除已终态的 PipelineExecution 及其 Steps"""
-    from app.models.pipeline import PipelineExecution, PipelineStep, PipelineStatus
-
-    terminal_statuses = [
-        PipelineStatus.COMPLETED.value,
-        PipelineStatus.FAILED.value,
-        PipelineStatus.CANCELLED.value,
-    ]
-
-    query = db.query(PipelineExecution).filter(
-        PipelineExecution.status.in_(terminal_statuses)
-    )
-    if body.before_days is not None and body.before_days > 0:
-        cutoff = utcnow() - timedelta(days=body.before_days)
-        query = query.filter(PipelineExecution.created_at < cutoff)
-
-    execution_ids = [eid for (eid,) in query.with_entities(PipelineExecution.id).all()]
-    if not execution_ids:
-        return {"code": 0, "data": {"deleted": 0}, "message": "没有需要清理的执行记录"}
-
-    # 先删 steps，再删 executions
-    db.query(PipelineStep).filter(
-        PipelineStep.pipeline_id.in_(execution_ids)
-    ).delete(synchronize_session=False)
-    deleted = db.query(PipelineExecution).filter(
-        PipelineExecution.id.in_(execution_ids)
-    ).delete(synchronize_session=False)
-    db.commit()
-
-    logger.info(f"Manual cleanup: deleted {deleted} executions")
-    return {"code": 0, "data": {"deleted": deleted}, "message": f"已清理 {deleted} 条执行记录"}
-
-
 @router.post("/clear-collections")
 def clear_collections(body: ClearRecordsRequest = ClearRecordsRequest(), db: Session = Depends(get_db)):
     """手动清理采集记录 — 删除已终态的 CollectionRecord"""
@@ -171,7 +136,6 @@ def clear_collections(body: ClearRecordsRequest = ClearRecordsRequest(), db: Ses
 def preview_cleanup(db: Session = Depends(get_db)):
     """预览清理影响 — 计算将要删除的记录数量，不实际删除"""
     from app.models.content import ContentItem, CollectionRecord, SourceConfig
-    from app.models.pipeline import PipelineExecution, PipelineStatus
     from app.models.system_setting import SystemSetting
 
     def get_setting(key: str, default: int) -> int:
@@ -206,32 +170,6 @@ def preview_cleanup(db: Session = Depends(get_db)):
             content_compress_count += len(to_comp)
     content_count = content_delete_count + content_compress_count
 
-    # ---- 预览执行记录清理 ----
-    exec_retention_days = get_setting("execution_retention_days", 30)
-    exec_max_count = get_setting("execution_max_count", 0)
-    exec_count = 0
-
-    exec_terminal = [
-        PipelineStatus.COMPLETED.value,
-        PipelineStatus.FAILED.value,
-        PipelineStatus.CANCELLED.value,
-    ]
-
-    # 按天数
-    if exec_retention_days > 0:
-        cutoff = now - timedelta(days=exec_retention_days)
-        exec_count += db.query(PipelineExecution).filter(
-            PipelineExecution.status.in_(exec_terminal),
-            PipelineExecution.created_at < cutoff,
-        ).count()
-
-    # 按数量
-    if exec_max_count > 0:
-        total_terminal = db.query(PipelineExecution).filter(
-            PipelineExecution.status.in_(exec_terminal),
-        ).count()
-        exec_count = max(exec_count, total_terminal - exec_max_count)
-
     # ---- 预览采集记录清理 ----
     coll_retention_days = get_setting("collection_retention_days", 90)
     coll_min_keep = get_setting("collection_min_keep", 10)
@@ -264,7 +202,6 @@ def preview_cleanup(db: Session = Depends(get_db)):
             "content_items": content_count,
             "content_to_delete": content_delete_count,
             "content_to_compress": content_compress_count,
-            "executions": exec_count,
             "collection_records": coll_count,
         },
         "message": "ok"

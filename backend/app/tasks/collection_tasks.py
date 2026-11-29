@@ -25,8 +25,6 @@ async def collect_single_source(source_id: str, trigger: str = "scheduled", use_
     from app.core.database import SessionLocal
     from app.core.time import utcnow
     from app.models.content import SourceConfig, CollectionRecord
-    from app.models.pipeline import TriggerSource
-    from app.services.pipeline.orchestrator import PipelineOrchestrator
     from app.services.scheduling_service import SchedulingService
 
     with SessionLocal() as db:
@@ -64,33 +62,9 @@ async def collect_single_source(source_id: str, trigger: str = "scheduled", use_
             if dedup_count:
                 logger.info(f"[collect_task] {source.name}: {dedup_count} items marked as duplicates")
 
-            # 持久化采集成功状态，防止后续 pipeline 触发失败回滚
-            db.commit()
-
-            # ---- 第二阶段: 对每条新内容触发流水线 ----
-            trigger_source = TriggerSource.MANUAL if trigger == "manual" else TriggerSource.SCHEDULED
-            orchestrator = PipelineOrchestrator(db)
-            pipelines_started = 0
-            for item in new_items:
-                try:
-                    execution = orchestrator.trigger_for_content(
-                        content=item,
-                        trigger=trigger_source,
-                    )
-                    if execution:
-                        await orchestrator.async_start_execution(execution.id)
-                        pipelines_started += 1
-                        logger.info(
-                            f"Pipeline triggered: {item.title} -> {execution.template_name}"
-                        )
-                except Exception as pe:
-                    db.rollback()
-                    logger.error(f"Pipeline trigger failed for {item.title[:50]}: {pe}")
-
             db.commit()
             logger.info(
-                f"[collect_task] {source.name}: {len(new_items)} new items, "
-                f"{pipelines_started} pipelines started (trigger={trigger})"
+                f"[collect_task] {source.name}: {len(new_items)} new items (trigger={trigger})"
             )
 
         except Exception as e:

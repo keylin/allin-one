@@ -12,7 +12,6 @@ from app.models.content import (
     SourceConfig,
 )
 from app.models.kinds import forever_retention_kinds
-from app.models.pipeline import PipelineExecution, PipelineStep
 from app.models.source_types import is_forever_source
 from app.services.blob_store import maybe_gc_blob
 
@@ -69,19 +68,6 @@ def cascade_delete_source(source_ids: list[str], db: Session, cascade: bool) -> 
         ):
             candidate_blobs.add(sha)
 
-        execution_ids = [
-            eid
-            for (eid,) in db.query(PipelineExecution.id)
-            .filter(PipelineExecution.content_id.in_(content_ids))
-            .all()
-        ]
-        if execution_ids:
-            db.query(PipelineStep).filter(PipelineStep.pipeline_id.in_(execution_ids)).delete(
-                synchronize_session=False
-            )
-            db.query(PipelineExecution).filter(PipelineExecution.id.in_(execution_ids)).delete(
-                synchronize_session=False
-            )
         db.query(ContentItem).filter(ContentItem.id.in_(content_ids)).delete(
             synchronize_session=False
         )
@@ -107,20 +93,6 @@ def cascade_delete_source(source_ids: list[str], db: Session, cascade: bool) -> 
     db.query(DataPoint).filter(DataPoint.source_id.in_(source_ids)).delete(
         synchronize_session=False
     )
-
-    orphan_exec_ids = [
-        eid
-        for (eid,) in db.query(PipelineExecution.id)
-        .filter(PipelineExecution.source_id.in_(source_ids))
-        .all()
-    ]
-    if orphan_exec_ids:
-        db.query(PipelineStep).filter(PipelineStep.pipeline_id.in_(orphan_exec_ids)).delete(
-            synchronize_session=False
-        )
-        db.query(PipelineExecution).filter(PipelineExecution.id.in_(orphan_exec_ids)).delete(
-            synchronize_session=False
-        )
 
     deleted = (
         db.query(SourceConfig)

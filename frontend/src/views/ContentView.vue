@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import dayjs from 'dayjs'
 import { useContentStore } from '@/stores/content'
 import { listSources } from '@/api/sources'
-import { analyzeContent, incrementView, getContentStats, batchMarkRead, batchFavorite } from '@/api/content'
+import { incrementView, getContentStats, batchMarkRead, batchFavorite } from '@/api/content'
 import ContentDetailPanel from '@/components/content-detail-panel.vue'
 import DetailDrawer from '@/components/detail-drawer.vue'
 import ConfirmDialog from '@/components/confirm-dialog.vue'
@@ -206,18 +206,6 @@ function closeDrawer() {
   drawerVisible.value = false
 }
 
-const analyzingIds = ref(new Set())
-
-async function handleAnalyze(id) {
-  analyzingIds.value.add(id)
-  try {
-    await analyzeContent(id)
-    fetchWithFilters()
-  } finally {
-    analyzingIds.value.delete(id)
-  }
-}
-
 async function handleFavorite(id) {
   await store.toggleFavorite(id)
 }
@@ -234,27 +222,6 @@ function toggleSelectAll() {
     selectedIds.value = []
   } else {
     selectedIds.value = store.items.map(i => i.id)
-  }
-}
-
-const batchAnalyzing = ref(false)
-const batchProgress = ref(0)
-const batchTotal = ref(0)
-
-async function handleBatchAnalyze() {
-  batchAnalyzing.value = true
-  const ids = [...selectedIds.value]
-  batchTotal.value = ids.length
-  batchProgress.value = 0
-  try {
-    for (const id of ids) {
-      await analyzeContent(id)
-      batchProgress.value++
-    }
-    selectedIds.value = []
-    fetchWithFilters()
-  } finally {
-    batchAnalyzing.value = false
   }
 }
 
@@ -372,13 +339,6 @@ onUnmounted(() => {
       <!-- Batch actions -->
       <div v-if="selectedIds.length > 0" class="flex items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <span class="text-sm text-slate-500 shrink-0 whitespace-nowrap">已选 {{ selectedIds.length }}</span>
-        <button
-          class="px-3 py-1.5 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-all disabled:opacity-50 shrink-0 whitespace-nowrap"
-          :disabled="batchAnalyzing"
-          @click="handleBatchAnalyze"
-        >
-          {{ batchAnalyzing ? `${batchProgress}/${batchTotal}` : '批量分析' }}
-        </button>
         <button
           class="px-3 py-1.5 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-all shrink-0 whitespace-nowrap"
           @click="handleBatchRead"
@@ -639,7 +599,6 @@ onUnmounted(() => {
                   </svg>
                 </div>
               </th>
-              <th class="px-4 py-3 text-right text-xs font-semibold text-slate-500 uppercase tracking-wider">操作</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100">
@@ -700,16 +659,6 @@ onUnmounted(() => {
               </td>
               <td class="px-4 py-3 text-sm text-slate-400 whitespace-nowrap">{{ formatTime(item.collected_at) }}</td>
               <td class="px-4 py-3 text-sm text-slate-400 whitespace-nowrap">{{ formatTime(item.published_at) }}</td>
-              <td class="px-4 py-3 text-right" @click.stop>
-                <button
-                  v-if="(item.pipeline_status || item.status) === 'pending'"
-                  class="px-2.5 py-1 text-xs font-medium text-indigo-600 hover:bg-indigo-50 rounded-lg transition-all duration-200 disabled:opacity-50"
-                  :disabled="analyzingIds.has(item.id)"
-                  @click="handleAnalyze(item.id)"
-                >
-                  {{ analyzingIds.has(item.id) ? '分析中...' : '分析' }}
-                </button>
-              </td>
             </tr>
           </tbody>
         </table>
@@ -797,7 +746,6 @@ onUnmounted(() => {
         v-if="selectedId"
         :content-id="selectedId"
         @favorite="handleFavorite"
-        @analyzed="fetchWithFilters"
         @navigate="id => selectedId = id"
       />
     </DetailDrawer>

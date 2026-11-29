@@ -50,7 +50,6 @@ from app.models.kinds import (
     get_kind_spec,
     in_feed_kinds,
 )
-from app.models.pipeline import PipelineExecution, PipelineTemplate, TriggerSource
 from app.schemas import (
     AssetSummary,
     ContentBatchDelete,
@@ -1497,8 +1496,10 @@ def enrich_missing_films(limit: int = Query(30, ge=1, le=200), db: Session = Dep
 
 @router.post("/download-video")
 async def download_video_as_file(body: VideoDownloadCreateRequest, db: Session = Depends(get_db)):
-    """手动视频下载 —— 直接产出 `kind=file` 条目并经媒体下载流水线落地到 `assets`（DM §8.8, D22）"""
-    from app.services.pipeline.orchestrator import PipelineOrchestrator
+    """手动视频下载 —— 直接产出 `kind=file` 条目并经异步任务落地到 `assets`（DM §8.8, D22, D38）"""
+    from app.services.promotion import execute_video_file_download
+    from app.tasks.procrastinate_app import async_defer
+    from app.tasks.promotion_tasks import run_video_file_download
 
     url = (body.url or "").strip()
     if not url:
@@ -1540,22 +1541,15 @@ async def download_video_as_file(body: VideoDownloadCreateRequest, db: Session =
     )
     db.commit()
 
-    template = db.query(PipelineTemplate).filter(PipelineTemplate.name == "媒体下载").first()
-    if not template:
-        return error_response(500, "未找到媒体下载模板")
+    try:
+        await async_defer(run_video_file_download, content_id=content.id)
+    except Exception as e:
+        logger.warning(f"[video_download] async_defer fallback to sync for content={content.id}: {e}")
+        execute_video_file_download(db, content.id)
 
-    orchestrator = PipelineOrchestrator(db)
-    execution = orchestrator.trigger_for_content(
-        content=content,
-        template_override_id=template.id,
-        trigger=TriggerSource.MANUAL,
-    )
-    if not execution:
-        return error_response(500, "流水线创建失败")
-    await orchestrator.async_start_execution(execution.id)
     return {
         "code": 0,
-        "data": {"content_id": content.id, "pipeline_execution_id": execution.id},
+        "data": {"content_id": content.id},
         "message": "视频下载任务已提交",
     }
 
@@ -1742,8 +1736,6 @@ def mark_all_read(body: MarkAllReadRequest, db: Session = Depends(get_db)):
 @router.post("/submit")
 async def submit_content(body: ContentSubmit, db: Session = Depends(get_db)):
     """用户主动提交文本内容（默认产出 `note` 条目并初始化 `inbox` 状态）"""
-    from app.services.pipeline.orchestrator import PipelineOrchestrator
-
     source = (
         db.get(SourceConfig, body.source_id)
         if body.source_id
@@ -1778,7 +1770,7 @@ async def submit_content(body: ContentSubmit, db: Session = Depends(get_db)):
             "submitted_at": utcnow().isoformat(),
         },
         body=text_body or None,
-        pipeline_status=PipelineItemStatus.PENDING.value,
+        pipeline_status=PipelineItemStatus.READY.value,
     )
     db.add(content)
     db.flush()
@@ -1786,38 +1778,11 @@ async def submit_content(body: ContentSubmit, db: Session = Depends(get_db)):
     if target_kind == ContentKind.NOTE.value:
         set_attitude(db, content, "status", "inbox", origin="manual")
 
-    template_id = body.pipeline_template_id or source.pipeline_template_id
-    execution_id = None
-    if template_id:
-        orchestrator = PipelineOrchestrator(db)
-        try:
-            execution = orchestrator.trigger_for_content(
-                content=content,
-                template_override_id=template_id,
-                trigger=TriggerSource.MANUAL,
-            )
-            if execution:
-                content.pipeline_status = PipelineItemStatus.PROCESSING.value
-                db.commit()
-                await orchestrator.async_start_execution(execution.id)
-                execution_id = execution.id
-            else:
-                content.pipeline_status = PipelineItemStatus.READY.value
-                db.commit()
-        except Exception as e:
-            content.pipeline_status = PipelineItemStatus.READY.value
-            db.commit()
-            logger.exception(f"Submit content pipeline trigger failed: {e}")
-    else:
-        content.pipeline_status = PipelineItemStatus.READY.value
-        db.commit()
+    db.commit()
 
     return {
         "code": 0,
-        "data": ContentSubmitResponse(
-            content_id=content.id,
-            pipeline_execution_id=execution_id,
-        ).model_dump(),
+        "data": ContentSubmitResponse(content_id=content.id).model_dump(),
         "message": "内容提交成功",
     }
 
@@ -1827,12 +1792,9 @@ async def upload_content(
     file: UploadFile = File(...),
     source_id: str = Form(None),
     title: str = Form(None),
-    pipeline_template_id: str = Form(None),
     db: Session = Depends(get_db),
 ):
     """用户上传文件 —— 创建 `kind=file` 条目并经 `blob_store` 按 5MB 阈值分流落地到 `assets`"""
-    from app.services.pipeline.orchestrator import PipelineOrchestrator
-
     if source_id:
         source = db.get(SourceConfig, source_id)
         if not source:
@@ -1858,7 +1820,7 @@ async def upload_content(
             "file_size": file_size,
             "mime_type": mime_type,
         },
-        pipeline_status=PipelineItemStatus.PENDING.value,
+        pipeline_status=PipelineItemStatus.READY.value,
     )
     db.add(content)
     db.flush()
@@ -1872,40 +1834,12 @@ async def upload_content(
         filename=filename,
         meta={"file_size": file_size, "mime_type": mime_type},
     )
-
-    template_id = pipeline_template_id or source.pipeline_template_id
-    execution_id = None
-    if template_id:
-        orchestrator = PipelineOrchestrator(db)
-        try:
-            execution = orchestrator.trigger_for_content(
-                content=content,
-                template_override_id=template_id,
-                trigger=TriggerSource.MANUAL,
-            )
-            if execution:
-                content.pipeline_status = PipelineItemStatus.PROCESSING.value
-                db.commit()
-                await orchestrator.async_start_execution(execution.id)
-                execution_id = execution.id
-            else:
-                content.pipeline_status = PipelineItemStatus.READY.value
-                db.commit()
-        except Exception as e:
-            content.pipeline_status = PipelineItemStatus.READY.value
-            db.commit()
-            logger.exception(f"Upload content pipeline trigger failed: {e}")
-    else:
-        content.pipeline_status = PipelineItemStatus.READY.value
-        db.commit()
+    db.commit()
 
     return {
         "code": 0,
         "data": {
-            **ContentSubmitResponse(
-                content_id=content_id,
-                pipeline_execution_id=execution_id,
-            ).model_dump(),
+            **ContentSubmitResponse(content_id=content_id).model_dump(),
             "asset_id": asset.id,
             "asset_url": f"/api/assets/{asset.id}",
         },
@@ -2623,42 +2557,6 @@ def apply_book_metadata_endpoint(content_id: str, body: BookMetaUpdateRequest, d
     content.updated_at = utcnow()
     db.commit()
     return {"code": 0, "data": {"content_id": content_id}, "message": "ok"}
-
-
-@router.post("/{content_id}/analyze")
-async def analyze_content(content_id: str, db: Session = Depends(get_db)):
-    from app.services.pipeline.orchestrator import PipelineOrchestrator
-
-    item = db.get(ContentItem, content_id)
-    if not item:
-        return error_response(404, "Content not found")
-
-    orchestrator = PipelineOrchestrator(db)
-    template_id = None
-    source = db.get(SourceConfig, item.source_id) if item.source_id else None
-    if source and source.pipeline_template_id:
-        template_id = source.pipeline_template_id
-    else:
-        fallback = db.query(PipelineTemplate).filter(PipelineTemplate.name == "仅分析").first()
-        if fallback:
-            template_id = fallback.id
-
-    try:
-        execution = orchestrator.trigger_for_content(
-            content=item,
-            template_override_id=template_id,
-            trigger=TriggerSource.MANUAL,
-        )
-        if not execution:
-            return error_response(400, "无法创建分析任务，请检查数据源是否绑定了流水线模板")
-
-        item.pipeline_status = ContentStatus.PROCESSING.value
-        db.commit()
-        await orchestrator.async_start_execution(execution.id)
-        return {"code": 0, "data": {"pipeline_execution_id": execution.id}, "message": "分析任务已提交"}
-    except Exception as e:
-        logger.exception(f"Analyze failed for content {content_id}")
-        return error_response(500, f"分析任务创建失败: {str(e)}")
 
 
 @router.post("/{content_id}/enrich")

@@ -40,10 +40,6 @@ export function downloadVideo(url, title = null, sourceId = null) {
   })
 }
 
-export function analyzeContent(id) {
-  return api.post(`/content/${id}/analyze`)
-}
-
 export function toggleFavorite(id) {
   return api.post(`/content/${id}/favorite`)
 }

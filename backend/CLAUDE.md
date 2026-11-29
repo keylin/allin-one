@@ -3,15 +3,15 @@
 ## 架构分层
 
 ```
-FastAPI Router → Service Layer → Pipeline Engine / Collectors
+FastAPI Router → Service Layer → Collectors / Syncers / Promotion
      ↓               ↓                    ↓
 Pydantic Schema   SQLAlchemy ORM    Procrastinate Tasks
 ```
 
 - **Router** (`app/api/routes/`): 薄 HTTP 层，Pydantic 校验入参，`Depends(get_db)` 注入数据库
-- **Service** (`app/services/`): 业务逻辑，分为 pipeline/、collectors/、analyzers/、publishers/
+- **Service** (`app/services/`): 业务逻辑，分为 collectors/、sync/、scheduling/、publishers/ 及存储/事件/晋升/检索服务
 - **Models** (`app/models/`): SQLAlchemy ORM，所有表用 UUID 字符串主键 (`uuid.uuid4().hex`)
-- **Tasks** (`app/tasks/`): Procrastinate 异步任务，`pipeline_tasks.py` 分发步骤处理器
+- **Tasks** (`app/tasks/`): Procrastinate 异步任务（`scheduled_tasks.py` / `collection_tasks.py` / `sync_tasks.py` / `promotion_tasks.py`）
 
 ## ORM 模型注册
 
@@ -62,7 +62,7 @@ some_dt.replace(tzinfo=timezone.utc)                # 给 naive datetime 加时�
 - `database.py` 保留 SQLite fallback（用于本地测试），通过 `DATABASE_URL` 前缀自动切换
 - LLM 配置: 存储在 `system_settings` 表（非环境变量），通过 `get_llm_config()` 读取
 - 凭证加解密: `platform_credentials.credential_data` 使用 `app.core.crypto` 的 `encrypt_credential()` / `decrypt_credential()` 加解密，写入时必须 encrypt，读取时必须 decrypt。未配置 `CREDENTIAL_ENCRYPTION_KEY` 时透传原文
-- FK 策略: 子表强依赖父表用 `ON DELETE CASCADE` (media_items, pipeline_steps, collection_records, finance_data_points)；可选引用用 `ON DELETE SET NULL` (pipeline_executions.source_id/template_id, source_configs.pipeline_template_id/credential_id)
+- FK 策略: 子表强依赖父表用 `ON DELETE CASCADE` (`assets`, `item_states`, `item_events`, `item_links`, `collection_records`, `data_points`, `sync_task_progress`)；可选引用用 `ON DELETE SET NULL` (`content_items.source_id/capture_id`, `captures.source_id`, `source_configs.credential_id`)
 - 数据目录: `data/` 在项目根目录（非 backend/data/），backend 和 worker 共享
 
 ## API 响应格式
@@ -117,11 +117,11 @@ class SourceResponse(BaseModel):     # 响应模型
 
 枚举值以代码为准，不要凭记忆：
 - `app/models/source_types.py` — **源类型注册表**（叶子模块，任何地方可导入）：SourceType / SourceCategory / ContentKind / Runner 枚举 + `SOURCE_TYPES`。关于「某种源类型能做什么」的全部知识只在这里定义：执行器（collector / syncer / push / none）、默认 kind、能否调度、是否需凭证、所属领域、同步面板信息、自动同步间隔、是否已实现。**新增源类型只改这里 + 执行器实现**；其它地方用 `is_collectable` / `is_schedulable` / `get_spec` / `push_types_for_domain` / `sync_panel_plugins` 查询，禁止再自维护类型名单或按 `sync.` 前缀判断。`COLLECTOR_MAP`、`SYNC_FETCHERS` 在导入时与注册表对账，不一致则启动失败。`content.py` 再导出这些枚举以兼容既有导入
-- `app/models/content.py` — SourceType, MediaType (仅用于 MediaItem: image/video/audio/ebook), ContentStatus (含 ready), **ContentKind**（内容的领域身份：article/audio/video/book/film/bookmark/note/file。「这是什么内容」只看 `content_items.kind`，不要再从 source_type / media_type / raw_data 反推；新增 ContentItem 写入路径必须显式设置 kind。信息流口径的查询统一带 `FEED_SCOPE`）
-- `app/models/pipeline.py` — StepType (含 localize_media), PipelineStatus, StepStatus, TriggerSource
-- `app/models/prompt_template.py` — TemplateType
+- `app/models/kinds.py` — **内容领域注册表**（叶子模块）：`ContentKind` 枚举 + `KINDS`（`post` / `brief` / `film` / `book` / `doc` / `note` / `bookmark` / `file`），定义 `retention`、`in_feed`、`state_vocab`、`record_types`、`promote_to`、`search_fields`
+- `app/models/series_registry.py` — **时序指标注册表**（叶子模块）：`SERIES_SPECS`
+- `app/models/content.py` — 8 张核心业务表 + `CollectionRecord`，`PipelineItemStatus`（`pending`/`processing`/`ready`/`analyzed`/`failed`）
 
-注意: ContentItem 和 SourceConfig 不再有 `media_type` 字段。媒体类型通过 `MediaItem` 一对多关联管理。
+注意: 通用流水线编排表（`pipeline_*` / `prompt_templates`）与独立 `media_items` 表已在 v2 裁撤（D6、D38）；从属资源统一归入 `assets`。
 
 ## 日志配置
 

@@ -12,14 +12,13 @@ import { useToast } from '@/composables/useToast'
 const props = defineProps({
   item: { type: Object, required: true },
   isMobileOverlay: { type: Boolean, default: false },
-  analyzing: { type: Boolean, default: false },
   enriching: { type: Boolean, default: false },
   enrichResults: { type: Array, default: null },
   showEnrichModal: { type: Boolean, default: false },
   applyingEnrich: { default: null },
 })
 
-const emit = defineEmits(['analyze', 'favorite', 'enrich', 'apply-enrich', 'close-enrich', 'back'])
+const emit = defineEmits(['favorite', 'enrich', 'apply-enrich', 'close-enrich', 'back'])
 const toast = useToast()
 
 // Markdown & DOMPurify setup
@@ -313,17 +312,6 @@ defineExpose({ resetViewMode })
             <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
           </svg>
         </a>
-        <button
-          class="p-1.5 rounded-lg transition-all disabled:opacity-40"
-          :class="analyzing ? 'text-indigo-600 animate-spin' : 'text-slate-400 hover:text-indigo-600 hover:bg-indigo-50'"
-          :disabled="analyzing"
-          title="重新分析"
-          @click="emit('analyze')"
-        >
-          <svg class="w-4.5 h-4.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182" />
-          </svg>
-        </button>
         <button
           class="p-1.5 rounded-lg transition-all"
           :class="item.is_favorited

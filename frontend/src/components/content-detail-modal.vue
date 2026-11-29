@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, watch, watchEffect, toRef, onBeforeUnmount } from 'vue'
-import { getContent, analyzeContent } from '@/api/content'
+import { getContent } from '@/api/content'
 import { useScrollLock } from '@/composables/useScrollLock'
 import { useContentChat } from '@/composables/useContentChat'
 import { useDoubleTapClose } from '@/composables/useDoubleTapClose'
@@ -38,7 +38,6 @@ useDoubleTapClose(modalScrollRef, { onClose: () => emit('close') })
 
 const content = ref(null)
 const loading = ref(false)
-const analyzing = ref(false)
 const transitioning = ref(false)
 
 // --- Chat composable ---
@@ -370,18 +369,6 @@ function toggleContentView() {
   }
 }
 
-async function handleAnalyze() {
-  if (!props.contentId || analyzing.value) return
-  analyzing.value = true
-  try {
-    await analyzeContent(props.contentId)
-    await loadContent()
-    emit('favorite', props.contentId) // trigger parent refresh
-  } finally {
-    analyzing.value = false
-  }
-}
-
 function handleFavorite() {
   if (!props.contentId) return
   emit('favorite', props.contentId)
@@ -576,14 +563,6 @@ function formatTime(t) {
         <!-- Footer -->
         <div class="flex items-center justify-between px-3 py-2.5 md:p-6 border-t border-slate-100">
           <div class="flex items-center gap-1 md:gap-2">
-            <button
-              v-if="content"
-              class="px-2.5 md:px-4 py-1.5 md:py-2 text-xs md:text-sm font-medium text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors disabled:opacity-40"
-              :disabled="analyzing"
-              @click="handleAnalyze"
-            >
-              {{ analyzing ? '分析中...' : '重新分析' }}
-            </button>
             <button
               v-if="content"
               class="px-2.5 md:px-4 py-1.5 md:py-2 text-xs md:text-sm font-medium rounded-lg transition-colors"

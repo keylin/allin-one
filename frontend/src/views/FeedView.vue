@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { listContent, getContent, analyzeContent, toggleFavorite, listSourceOptions, enrichContent, applyEnrichment, getContentStats, markAllRead, incrementView } from '@/api/content'
+import { listContent, getContent, toggleFavorite, listSourceOptions, enrichContent, applyEnrichment, getContentStats, markAllRead, incrementView } from '@/api/content'
 import { useContentFilterStore } from '@/stores/contentFilter'
 import { useToast } from '@/composables/useToast'
 import { usePullToRefresh } from '@/composables/usePullToRefresh'
@@ -112,7 +112,6 @@ const statusOptions = [
 const selectedId = ref(null)
 const detailContent = ref(null)
 const detailLoading = ref(false)
-const analyzing = ref(false)
 let detailRequestId = 0
 
 // --- Toast ---
@@ -459,17 +458,6 @@ async function handleDetailFavorite() {
   await handleFavorite(selectedId.value)
 }
 
-async function handleAnalyze() {
-  if (!selectedId.value || analyzing.value) return
-  analyzing.value = true
-  try {
-    await analyzeContent(selectedId.value)
-    await loadDetail(selectedId.value)
-  } finally {
-    analyzing.value = false
-  }
-}
-
 // --- Enrich methods ---
 async function handleEnrich() {
   if (!selectedId.value || enriching.value || !detailContent.value?.url) return
@@ -638,12 +626,6 @@ function handleKeydown(e) {
         markAsRead(item.id)
       }
     }
-    return
-  }
-
-  // a — trigger analyze
-  if (e.key === 'a') {
-    handleAnalyze()
     return
   }
 }
@@ -1240,12 +1222,10 @@ onUnmounted(() => {
             <DetailContent
               ref="detailContentRef"
               :item="detailContent"
-              :analyzing="analyzing"
               :enriching="enriching"
               :enrich-results="enrichResults"
               :show-enrich-modal="showEnrichModal"
               :applying-enrich="applyingEnrich"
-              @analyze="handleAnalyze"
               @favorite="handleDetailFavorite"
               @enrich="handleEnrich"
               @apply-enrich="handleApplyEnrich"
@@ -1331,13 +1311,11 @@ onUnmounted(() => {
                 ref="mobileDetailContentRef"
                 :item="detailContent"
                 :is-mobile-overlay="true"
-                :analyzing="analyzing"
                 :enriching="enriching"
                 :enrich-results="enrichResults"
                 :show-enrich-modal="showEnrichModal"
                 :applying-enrich="applyingEnrich"
                 @back="closeMobileDetail"
-                @analyze="handleAnalyze"
                 @favorite="handleDetailFavorite"
                 @enrich="handleEnrich"
                 @apply-enrich="handleApplyEnrich"

@@ -26,12 +26,9 @@ from app.api.routes import (
     export as export_router,
     finance,
     opml,
-    pipelines,
-    prompt_templates,
     sources,
     sync,
     system_settings,
-    templates,
 )
 
 setup_logging("backend")
@@ -54,12 +51,6 @@ async def lifespan(app: FastAPI):
     init_db()
     from app.services.blob_store import blobs_dir
     blobs_dir()
-
-    # 写入内置流水线模板
-    from app.core.database import SessionLocal
-    from app.services.pipeline.orchestrator import seed_builtin_templates
-    with SessionLocal() as db:
-        seed_builtin_templates(db)
 
     # 初始化 Procrastinate schema (首次运行自动创建 procrastinate_* 表)
     from app.tasks.procrastinate_app import proc_app
@@ -198,11 +189,8 @@ app.include_router(opml.router, prefix="/api/sources", tags=["sources"])
 app.include_router(sources.router, prefix="/api/sources", tags=["sources"])
 app.include_router(content.router, prefix="/api/content", tags=["content"])
 app.include_router(assets.router, prefix="/api/assets", tags=["assets"])
-app.include_router(pipelines.router, prefix="/api/pipelines", tags=["pipelines"])
-app.include_router(templates.router, prefix="/api/pipeline-templates", tags=["pipeline-templates"])
 app.include_router(sync.router, prefix="/api/sync", tags=["sync"])
 app.include_router(system_settings.router, prefix="/api/settings", tags=["settings"])
-app.include_router(prompt_templates.router, prefix="/api/prompt-templates", tags=["prompt-templates"])
 app.include_router(finance.router, prefix="/api/finance", tags=["finance"])
 app.include_router(credentials.router, prefix="/api/credentials", tags=["credentials"])
 app.include_router(bilibili_auth.router, prefix="/api/credentials/bilibili", tags=["credentials"])

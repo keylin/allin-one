@@ -9,14 +9,12 @@ from app.core.database import get_db
 from app.core.time import utcnow
 from app.models.content import SourceConfig, ContentItem, CollectionRecord, SourceType, SourceCategory, get_source_category
 from app.models.source_types import get_spec, is_collectable, is_schedulable
-from app.models.pipeline import PipelineTemplate
 from app.schemas import (
     SourceCreate, SourceUpdate, SourceResponse, CollectionRecordResponse, ContentBatchDelete, error_response,
 )
 from app.services.source_service import (
     validate_source_type,
     validate_source_config,
-    validate_template_exists,
     validate_source_name_unique,
 )
 
@@ -24,7 +22,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _source_to_response(source: SourceConfig, content_counts: dict, template_names: dict) -> dict:
+def _source_to_response(source: SourceConfig, content_counts: dict) -> dict:
     """将 ORM 对象转为响应 dict（使用预加载的批量数据避免 N+1）"""
     data = SourceResponse.model_validate(source).model_dump()
     data["category"] = get_source_category(source.source_type).value
@@ -32,32 +30,19 @@ def _source_to_response(source: SourceConfig, content_counts: dict, template_nam
     data["runner"] = spec.runner.value if spec else None          # collector / syncer / push / none
     data["collectable"] = is_collectable(source.source_type)      # 前端据此决定是否显示「采集」
     data["schedulable"] = is_schedulable(source.source_type)
-    data["pipeline_template_name"] = template_names.get(source.pipeline_template_id) if source.pipeline_template_id else None
     data["content_count"] = content_counts.get(source.id, 0)
     return data
 
 
-def _batch_load_source_extras(sources: list[SourceConfig], db: Session) -> tuple[dict, dict]:
-    """批量预加载 content_count 和 template_name，避免 N+1 查询"""
+def _batch_load_source_extras(sources: list[SourceConfig], db: Session) -> dict:
+    """批量预加载 content_count，避免 N+1 查询"""
     source_ids = [s.id for s in sources]
-
-    # 一次查询所有 content count
-    content_counts = dict(
+    return dict(
         db.query(ContentItem.source_id, func.count(ContentItem.id))
         .filter(ContentItem.source_id.in_(source_ids))
         .group_by(ContentItem.source_id)
         .all()
     ) if source_ids else {}
-
-    # 一次查询所有 template name
-    template_ids = {s.pipeline_template_id for s in sources if s.pipeline_template_id}
-    template_names = dict(
-        db.query(PipelineTemplate.id, PipelineTemplate.name)
-        .filter(PipelineTemplate.id.in_(template_ids))
-        .all()
-    ) if template_ids else {}
-
-    return content_counts, template_names
 
 
 # ---- CRUD ----
@@ -113,10 +98,10 @@ def list_sources(
     total = query.count()
     sources = query.offset((page - 1) * page_size).limit(page_size).all()
 
-    content_counts, template_names = _batch_load_source_extras(sources, db)
+    content_counts = _batch_load_source_extras(sources, db)
     return {
         "code": 0,
-        "data": [_source_to_response(s, content_counts, template_names) for s in sources],
+        "data": [_source_to_response(s, content_counts) for s in sources],
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -141,12 +126,6 @@ def create_source(body: SourceCreate, db: Session = Depends(get_db)):
     if err:
         return error_response(400, err)
 
-    # 校验 pipeline_template_id
-    if body.pipeline_template_id:
-        err = validate_template_exists(body.pipeline_template_id, db)
-        if err:
-            return error_response(400, err)
-
     # 名称唯一性校验
     err = validate_source_name_unique(body.name, db)
     if err:
@@ -169,8 +148,8 @@ def create_source(body: SourceCreate, db: Session = Depends(get_db)):
     db.refresh(source)
 
     logger.info(f"Source created: {source.id} ({source.name}, type={source.source_type})")
-    content_counts, template_names = _batch_load_source_extras([source], db)
-    return {"code": 0, "data": _source_to_response(source, content_counts, template_names), "message": "ok"}
+    content_counts = _batch_load_source_extras([source], db)
+    return {"code": 0, "data": _source_to_response(source, content_counts), "message": "ok"}
 
 
 @router.get("/options")
@@ -254,8 +233,8 @@ def get_source(source_id: str, db: Session = Depends(get_db)):
     source = db.get(SourceConfig, source_id)
     if not source:
         return error_response(404, "Source not found")
-    content_counts, template_names = _batch_load_source_extras([source], db)
-    return {"code": 0, "data": _source_to_response(source, content_counts, template_names), "message": "ok"}
+    content_counts = _batch_load_source_extras([source], db)
+    return {"code": 0, "data": _source_to_response(source, content_counts), "message": "ok"}
 
 
 @router.put("/{source_id}")
@@ -292,12 +271,6 @@ def update_source(source_id: str, body: SourceUpdate, db: Session = Depends(get_
         if not final_url:
             return error_response(400, "RSS/Atom 数据源必须提供 url 字段")
 
-    # 校验 pipeline_template_id
-    if "pipeline_template_id" in update_data and update_data["pipeline_template_id"]:
-        tpl = db.get(PipelineTemplate, update_data["pipeline_template_id"])
-        if not tpl:
-            return error_response(400, f"Pipeline template '{update_data['pipeline_template_id']}' not found")
-
     # 名称唯一性校验（排除自身）
     if "name" in update_data and update_data["name"].strip() != source.name:
         conflict = db.query(SourceConfig).filter(
@@ -320,8 +293,8 @@ def update_source(source_id: str, body: SourceUpdate, db: Session = Depends(get_
     db.refresh(source)
 
     logger.info(f"Source updated: {source_id} (fields={list(update_data.keys())})")
-    content_counts, template_names = _batch_load_source_extras([source], db)
-    return {"code": 0, "data": _source_to_response(source, content_counts, template_names), "message": "ok"}
+    content_counts = _batch_load_source_extras([source], db)
+    return {"code": 0, "data": _source_to_response(source, content_counts), "message": "ok"}
 
 
 @router.post("/batch-collect")

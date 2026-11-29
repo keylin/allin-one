@@ -55,7 +55,6 @@ from app.models.kinds import (
     in_feed_kinds,
 )
 from app.models.series_registry import get_series_spec, list_registered_series
-from app.models.pipeline import PipelineTemplate
 from app.services.dedup import is_not_duplicate_clause
 from app.services.item_events import (
     append_event,
@@ -197,21 +196,6 @@ def _resolve_source(db, source_id: str | None, source_name: str | None) -> tuple
         candidates = [{"id": s.id, "name": s.name, "source_type": s.source_type} for s in matches]
         return None, _err("AMBIGUOUS", f"找到 {len(matches)} 个匹配，请用 source_id 精确指定", candidates=candidates)
     return matches[0], None
-
-
-def _resolve_template_by_name(db, template_name: str) -> tuple[str | None, str | None]:
-    """通过模板名称（模糊匹配）获取模板 ID。
-
-    返回: (template_id, error_json) — 恰好一个为 None。
-    """
-    matches = db.query(PipelineTemplate).filter(PipelineTemplate.name.ilike(f"%{template_name}%")).all()
-    if not matches:
-        all_names = [row[0] for row in db.query(PipelineTemplate.name).limit(20).all()]
-        return None, _err("NOT_FOUND", f"找不到模板 '{template_name}'", valid_values=all_names)
-    if len(matches) > 1:
-        candidates = [t.name for t in matches]
-        return None, _err("AMBIGUOUS", f"找到 {len(matches)} 个匹配模板，请提供更精确的名称", candidates=candidates)
-    return matches[0].id, None
 
 
 # ============ MCP Server ============
@@ -909,7 +893,6 @@ def create_source(
     url: str = "",
     source_type: str = "",
     rsshub_route: str = "",
-    pipeline_template_name: str = "",
     description: str = "",
     schedule_interval_minutes: int = 0,
 ) -> str:
@@ -923,7 +906,6 @@ def create_source(
         source_type: Source type code (e.g. "rss.standard", "rss.hub", "web.scraper").
                      Auto-inferred from url/rsshub_route if omitted.
         rsshub_route: RSSHub route path (e.g. "/bilibili/user/video/123"). Required for rss.hub sources.
-        pipeline_template_name: Pipeline template name (fuzzy match). Auto-recommended if omitted.
         description: Optional description.
         schedule_interval_minutes: Collection interval in minutes (0 = auto mode).
     """
@@ -960,13 +942,6 @@ def create_source(
             if err:
                 return _err("CONFLICT", err)
 
-            # 解析模板
-            template_id = None
-            if pipeline_template_name:
-                template_id, err = _resolve_template_by_name(db, pipeline_template_name)
-                if err:
-                    return err
-
             # 构造数据源对象
             source_data = {
                 "id": uuid.uuid4().hex,
@@ -974,7 +949,6 @@ def create_source(
                 "source_type": inferred_type,
                 "url": url.strip() or None,
                 "description": description.strip() or None,
-                "pipeline_template_id": template_id,
                 "config_json": config_json if config_json else None,
                 "schedule_enabled": is_schedulable(inferred_type),
                 "schedule_mode": ("auto" if schedule_interval_minutes == 0 else "fixed") if is_schedulable(inferred_type) else "manual",
@@ -1000,7 +974,6 @@ def update_source(
     source_name: str = "",
     name: str = "",
     url: str = "",
-    pipeline_template_name: str = "",
     description: str = "",
     schedule_interval_minutes: int = -1,
 ) -> str:
@@ -1013,7 +986,6 @@ def update_source(
         source_name: Source name (fuzzy match, used if source_id not provided).
         name: New display name (leave empty to keep current).
         url: New feed/webpage URL (leave empty to keep current).
-        pipeline_template_name: New pipeline template name (fuzzy match, leave empty to keep current).
         description: New description (leave empty to keep current).
         schedule_interval_minutes: New interval in minutes (-1 = keep current, 0 = switch to auto mode).
     """
@@ -1033,11 +1005,6 @@ def update_source(
                 updates["url"] = url.strip()
             if description.strip():
                 updates["description"] = description.strip()
-            if pipeline_template_name.strip():
-                template_id, err = _resolve_template_by_name(db, pipeline_template_name.strip())
-                if err:
-                    return err
-                updates["pipeline_template_id"] = template_id
             if schedule_interval_minutes == 0:
                 updates["schedule_mode"] = "auto"
                 updates["schedule_interval_override"] = None

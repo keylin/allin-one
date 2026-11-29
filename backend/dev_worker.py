@@ -42,14 +42,12 @@ asyncio.run(main())
 
 
 def has_running_tasks():
-    """Check if any pipeline steps are currently running."""
+    """Check if any procrastinate jobs are currently doing."""
     try:
+        from sqlalchemy import text
         from app.core.database import SessionLocal
-        from app.models.pipeline import PipelineStep, StepStatus
         with SessionLocal() as db:
-            count = db.query(PipelineStep).filter(
-                PipelineStep.status == StepStatus.RUNNING.value
-            ).count()
+            count = db.execute(text("SELECT count(*) FROM procrastinate_jobs WHERE status = 'doing'")).scalar() or 0
             return count > 0
     except Exception:
         return False

@@ -1,9 +1,8 @@
 <script setup>
-import { ref, computed, watch, toRef, onMounted } from 'vue'
+import { ref, computed, watch, toRef } from 'vue'
 import { useScrollLock } from '@/composables/useScrollLock'
 import { useToast } from '@/composables/useToast'
 import { submitContent, uploadContent } from '@/api/content'
-import { listTemplates } from '@/api/pipeline-templates'
 
 const props = defineProps({
   visible: Boolean,
@@ -14,14 +13,12 @@ const emit = defineEmits(['success', 'cancel'])
 useScrollLock(toRef(props, 'visible'))
 const toast = useToast()
 
-const templates = ref([])
 const submitting = ref(false)
 
 const form = ref({
   title: '',
   content: '',
   url: '',
-  pipeline_template_id: '',
 })
 
 const fileRef = ref(null)
@@ -35,18 +32,10 @@ watch(() => props.visible, async (val) => {
       title: '',
       content: '',
       url: '',
-      pipeline_template_id: props.source?.pipeline_template_id || '',
     }
     selectedFile.value = null
     if (fileRef.value) fileRef.value.value = ''
   }
-})
-
-onMounted(async () => {
-  try {
-    const res = await listTemplates()
-    if (res.code === 0) templates.value = res.data
-  } catch { /* ignore */ }
 })
 
 function handleFileSelect(event) {
@@ -78,7 +67,6 @@ async function handleSubmit() {
       fd.append('file', selectedFile.value)
       fd.append('source_id', props.source.id)
       if (form.value.title) fd.append('title', form.value.title)
-      if (form.value.pipeline_template_id) fd.append('pipeline_template_id', form.value.pipeline_template_id)
       res = await uploadContent(fd)
     } else {
       res = await submitContent({
@@ -86,7 +74,6 @@ async function handleSubmit() {
         title: form.value.title,
         content: form.value.content || null,
         url: form.value.url || null,
-        pipeline_template_id: form.value.pipeline_template_id || null,
       })
     }
 
@@ -189,16 +176,6 @@ const labelClass = 'block text-sm font-medium text-slate-700 mb-1.5'
             placeholder="https://..."
           />
           <p class="mt-1 text-xs text-slate-400">可选，关联的外部链接</p>
-        </div>
-
-        <!-- 流水线模板 -->
-        <div>
-          <label :class="labelClass">处理流水线</label>
-          <select v-model="form.pipeline_template_id" :class="selectClass">
-            <option value="">不处理</option>
-            <option v-for="t in templates" :key="t.id" :value="t.id">{{ t.name }}</option>
-          </select>
-          <p class="mt-1 text-xs text-slate-400">选择后将自动触发流水线处理</p>
         </div>
 
         <!-- 按钮 -->

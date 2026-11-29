@@ -739,7 +739,6 @@ async function handleExportFull() {
               </th>
               <th class="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">类型</th>
               <th class="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">URL</th>
-              <th class="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">流水线</th>
               <th
                 class="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider cursor-pointer hover:bg-slate-100/80 transition-colors select-none"
                 @click="handleSort('calculated_interval')"
@@ -806,7 +805,6 @@ async function handleExportFull() {
                 </span>
               </td>
               <td class="px-4 py-3 text-sm text-slate-400 max-w-[200px] truncate">{{ getDisplayUrl(source) }}</td>
-              <td class="px-4 py-3 text-sm text-slate-500 truncate max-w-[120px]">{{ source.pipeline_template_name || '-' }}</td>
               <td class="px-4 py-3 text-sm text-slate-500">
                 <span v-if="!source.schedule_enabled" class="text-slate-300">禁用</span>
                 <span v-else-if="source.schedule_mode === 'manual'" class="text-slate-400">手动</span>

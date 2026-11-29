@@ -7,8 +7,7 @@
 
 核心流程:
   定时器 → CollectionService.collect(source)
-         → Collector 抓取原始数据 → 去重 → 创建 ContentItem
-         → 对每条新内容, 按绑定的流水线模板创建 PipelineExecution
+         → Collector 抓取原始数据 → 去重 → 创建 ContentItem (ready)
 
 所有定时任务由 Procrastinate worker 的 periodic 功能驱动。
 """
@@ -27,12 +26,9 @@ async def check_and_collect_sources(timestamp):
     import time
     start_time = time.time()  # 性能监控：记录开始时间
 
-    from datetime import timedelta
     from app.core.database import SessionLocal
     from app.core.time import utcnow
-    from app.models.content import SourceConfig, ContentItem, ContentStatus
-    from app.models.pipeline import TriggerSource
-    from app.services.pipeline.orchestrator import PipelineOrchestrator
+    from app.models.content import SourceConfig
     from app.services.scheduling_service import SchedulingService
 
     with SessionLocal() as db:
@@ -91,94 +87,6 @@ async def check_and_collect_sources(timestamp):
             f"Collection scheduler: {sources_deferred} deferred, "
             f"{sources_skipped} skipped"
         )
-
-        # ---- 补偿: 对 pending 且无 pipeline 的内容补触发 ----
-        from app.models.pipeline import PipelineExecution
-        from sqlalchemy import not_, exists
-
-        orphaned = db.query(ContentItem).filter(
-            ContentItem.pipeline_status == ContentStatus.PENDING.value,
-            ~exists().where(PipelineExecution.content_id == ContentItem.id),
-        ).limit(100).all()
-
-        if orphaned:
-            logger.info(f"Compensation: {len(orphaned)} pending items without pipeline")
-            orchestrator = PipelineOrchestrator(db)
-            for item in orphaned:
-                try:
-                    execution = orchestrator.trigger_for_content(
-                        content=item,
-                        trigger=TriggerSource.SCHEDULED,
-                    )
-                    if execution:
-                        await orchestrator.async_start_execution(execution.id)
-                        logger.info(f"Compensation pipeline: {item.title[:50]} → {execution.template_name}")
-                except Exception as e:
-                    db.rollback()
-                    logger.error(f"Compensation trigger failed for {item.title[:50]}: {e}")
-            db.commit()
-
-        # ---- 恢复: 卡在 running 超时的步骤重新入队 ----
-        from app.models.pipeline import PipelineStep, StepStatus, PipelineStatus
-
-        # 20 分钟: localize_media 视频下载可能耗时 5-30 分钟，
-        # 超过此阈值视为 worker 崩溃，重置为 PENDING 重新入队
-        stale_timeout = timedelta(minutes=20)
-        stale_steps = db.query(PipelineStep).filter(
-            PipelineStep.status == StepStatus.RUNNING.value,
-            PipelineStep.started_at < now - stale_timeout,
-        ).all()
-
-        steps_to_requeue = []
-        for step in stale_steps:
-            step.status = StepStatus.PENDING.value
-            step.started_at = None
-            step.error_message = None
-            execution = db.get(PipelineExecution, step.pipeline_id)
-            if execution and execution.status == PipelineStatus.RUNNING.value:
-                logger.info(f"Recovering stale step: {step.step_type} (pipeline={step.pipeline_id[:12]})")
-                steps_to_requeue.append((step.pipeline_id, step.step_index))
-
-        if stale_steps:
-            db.commit()
-            # 重新入队（commit 后再入队，确保状态已持久化）
-            from app.tasks.pipeline_tasks import execute_pipeline_step
-            from app.tasks.procrastinate_app import async_defer
-            for pipeline_id, step_index in steps_to_requeue:
-                await async_defer(execute_pipeline_step, execution_id=pipeline_id, step_index=step_index)
-
-        # ---- 恢复: execution 卡住 (defer 失败或 worker 崩溃) ----
-        # 情况1: PENDING 超过 10 分钟 — sync_defer 可能失败, 重新入队
-        # 情况2: RUNNING 但当前步骤仍 pending — worker 崩溃后未推进
-        stuck_execs = db.query(PipelineExecution).filter(
-            (
-                (PipelineExecution.status == PipelineStatus.PENDING.value)
-                & (PipelineExecution.created_at < now - timedelta(minutes=10))
-            ) | (
-                (PipelineExecution.status == PipelineStatus.RUNNING.value)
-                & (PipelineExecution.started_at < now - timedelta(minutes=2))
-            )
-        ).all()
-
-        stuck_to_requeue = []
-        for ex in stuck_execs:
-            current_step = db.query(PipelineStep).filter(
-                PipelineStep.pipeline_id == ex.id,
-                PipelineStep.step_index == ex.current_step,
-                PipelineStep.status == StepStatus.PENDING.value,
-            ).first()
-            if current_step:
-                stuck_to_requeue.append((ex.id, ex.current_step))
-
-        if stuck_to_requeue:
-            logger.info(f"Recovering {len(stuck_to_requeue)} stuck executions (pending step, defer likely failed)")
-            from app.tasks.pipeline_tasks import execute_pipeline_step
-            from app.tasks.procrastinate_app import async_defer
-            for pipeline_id, step_index in stuck_to_requeue:
-                try:
-                    await async_defer(execute_pipeline_step, execution_id=pipeline_id, step_index=step_index)
-                except Exception as e:
-                    logger.error(f"Failed to requeue stuck step: pipeline={pipeline_id[:12]}, error={e}")
 
         # ---- 性能监控: 记录主循环总耗时 ----
         total_elapsed = time.time() - start_time
@@ -496,7 +404,6 @@ async def cleanup_records():
     from app.core.database import SessionLocal
     from app.core.time import utcnow
     from app.models.system_setting import SystemSetting
-    from app.models.pipeline import PipelineExecution, PipelineStatus
     from app.models.content import CollectionRecord
 
     with SessionLocal() as db:
@@ -510,52 +417,11 @@ async def cleanup_records():
                     pass
             return default
 
-        exec_retention_days = get_setting("execution_retention_days", 30)
-        exec_max_count = get_setting("execution_max_count", 0)
         coll_retention_days = get_setting("collection_retention_days", 30)
         coll_max_count = get_setting("collection_max_count", 0)
 
         now = utcnow()
-        total_exec_deleted = 0
         total_coll_deleted = 0
-
-        # ---- 执行记录清理 ----
-        exec_terminal = [
-            PipelineStatus.COMPLETED.value,
-            PipelineStatus.FAILED.value,
-            PipelineStatus.CANCELLED.value,
-        ]
-
-        # 按天数清理
-        if exec_retention_days > 0:
-            cutoff = now - timedelta(days=exec_retention_days)
-            exec_ids = [
-                eid for (eid,) in db.query(PipelineExecution.id).filter(
-                    PipelineExecution.status.in_(exec_terminal),
-                    PipelineExecution.created_at < cutoff,
-                ).all()
-            ]
-            if exec_ids:
-                # CASCADE 自动删除 pipeline_steps
-                deleted = db.query(PipelineExecution).filter(
-                    PipelineExecution.id.in_(exec_ids)
-                ).delete(synchronize_session=False)
-                total_exec_deleted += deleted
-
-        # 按数量清理
-        if exec_max_count > 0:
-            # 按创建时间倒序, 跳过前 N 条, 删除剩余的已终态记录
-            overflow_ids = [
-                eid for (eid,) in db.query(PipelineExecution.id).filter(
-                    PipelineExecution.status.in_(exec_terminal),
-                ).order_by(PipelineExecution.created_at.desc()).offset(exec_max_count).all()
-            ]
-            if overflow_ids:
-                # CASCADE 自动删除 pipeline_steps
-                deleted = db.query(PipelineExecution).filter(
-                    PipelineExecution.id.in_(overflow_ids)
-                ).delete(synchronize_session=False)
-                total_exec_deleted += deleted
 
         # ---- 采集记录清理（带保护机制）----
         coll_terminal = ["completed", "failed"]
@@ -609,8 +475,7 @@ async def cleanup_records():
 
         db.commit()
         logger.info(
-            f"Records cleanup: {total_exec_deleted} executions, "
-            f"{total_coll_deleted} collection records, "
+            f"Records cleanup: {total_coll_deleted} collection records, "
             f"{total_sync_deleted} sync progress records deleted. "
             f"Protected records per source: {MIN_KEEP_PER_SOURCE}"
         )

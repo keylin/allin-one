@@ -4,7 +4,6 @@ import { useRouter } from 'vue-router'
 import dayjs from 'dayjs'
 import {
   getDashboardStats,
-  getRecentActivity,
   getCollectionTrend,
   getSourceHealth,
   getContentStatusDistribution,
@@ -21,10 +20,8 @@ const toast = useToast()
 
 // 数据状态
 const stats = ref({
-  sources_count: 0, contents_today: 0, contents_yesterday: 0, contents_total: 0,
-  pipelines_running: 0, pipelines_failed: 0, pipelines_pending: 0, as_of: null,
+  sources_count: 0, contents_today: 0, contents_yesterday: 0, contents_total: 0, as_of: null,
 })
-const activities = ref([])
 const trend = ref([])
 const sourceHealth = ref({ window_days: 7, summary: { healthy: 0, warning: 0, error: 0, disabled: 0, sync: 0 }, sources: [] })
 const financeSummaries = ref([])
@@ -62,8 +59,8 @@ async function handleCollectSource(source) {
 const statCards = [
   { key: 'sources_count', label: '数据源', accent: 'indigo', link: '/sources', icon: 'M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1' },
   { key: 'contents_today', label: '今日采集', accent: 'emerald', link: '/content', icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' },
-  { key: 'pipelines_running', label: '运行中', accent: 'amber', link: '/pipelines', icon: 'M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15' },
-  { key: 'pipelines_failed', label: '24h 失败', accent: 'rose', link: '/pipelines', icon: 'M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z' },
+  { key: 'contents_yesterday', label: '昨日采集', accent: 'amber', link: '/content', icon: 'M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z' },
+  { key: 'contents_total', label: '信息总量', accent: 'rose', link: '/content', icon: 'M20.25 7.5l-.625 10.632a2.25 2.25 0 01-2.247 2.118H6.622a2.25 2.25 0 01-2.247-2.118L3.75 7.5M10 11.25h4M3.375 7.5h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z' },
 ]
 
 const accentClasses = {
@@ -328,7 +325,6 @@ function noteFailure(hasError) {
 async function fetchFast() {
   const results = await Promise.allSettled([
     getDashboardStats(),
-    getRecentActivity(8),
     getCollectionTrend(7),
     getSourceHealth(),
     getContentStatusDistribution(),
@@ -336,7 +332,6 @@ async function fetchFast() {
   ])
   const hasError = applyResults(results, [
     (res) => { stats.value = res.data },
-    (res) => { activities.value = res.data },
     (res) => { trend.value = res.data },
     (res) => { sourceHealth.value = res.data },
     (res) => { contentStatus.value = res.data },
@@ -1254,83 +1249,6 @@ onUnmounted(() => {
           </svg>
         </div>
         <span class="text-xs text-slate-400">暂无重复内容</span>
-      </div>
-    </div>
-
-    <!-- 流水线活动（精简版） -->
-    <div class="bg-white rounded-xl border border-slate-200/60 shadow-sm overflow-hidden">
-      <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-        <h3 class="text-sm font-semibold text-slate-700">流水线活动</h3>
-        <router-link to="/pipelines" class="text-xs text-indigo-500 hover:text-indigo-700">查看全部</router-link>
-      </div>
-
-      <div v-if="loading" class="py-12 text-center">
-        <svg class="w-6 h-6 mx-auto animate-spin text-slate-200" fill="none" viewBox="0 0 24 24">
-          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-        </svg>
-      </div>
-
-      <div v-else-if="activities.length === 0" class="py-12 text-center">
-        <svg class="w-10 h-10 mx-auto mb-2 text-slate-200" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
-        </svg>
-        <p class="text-sm text-slate-400">暂无活动记录</p>
-      </div>
-
-      <table v-else class="hidden md:table w-full">
-        <thead>
-          <tr class="border-b border-slate-100">
-            <th class="px-4 py-2.5 text-left text-xs font-medium text-slate-400">内容</th>
-            <th class="px-4 py-2.5 text-left text-xs font-medium text-slate-400">模板</th>
-            <th class="px-4 py-2.5 text-left text-xs font-medium text-slate-400">状态</th>
-            <th class="px-4 py-2.5 text-left text-xs font-medium text-slate-400">进度</th>
-            <th class="px-4 py-2.5 text-left text-xs font-medium text-slate-400">时间</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="a in activities" :key="a.id" class="border-b border-slate-50 hover:bg-slate-50/50 transition-colors">
-            <td class="px-4 py-2.5 text-xs text-slate-700 font-medium max-w-[180px] truncate">{{ a.content_title || '-' }}</td>
-            <td class="px-4 py-2.5 text-xs text-slate-500">{{ a.template_name || '-' }}</td>
-            <td class="px-4 py-2.5">
-              <span class="inline-flex px-2 py-0.5 text-xs font-medium rounded-md" :class="statusStyles[a.status] || 'bg-slate-100 text-slate-500'">
-                {{ statusLabels[a.status] || a.status }}
-              </span>
-            </td>
-            <td class="px-4 py-2.5">
-              <div class="flex items-center gap-2">
-                <div class="w-12 bg-slate-100 rounded-full h-1.5">
-                  <div
-                    class="h-1.5 rounded-full transition-all duration-500"
-                    :class="a.status === 'failed' ? 'bg-rose-400' : a.status === 'completed' ? 'bg-emerald-400' : 'bg-indigo-400'"
-                    :style="{ width: a.total_steps > 0 ? `${(a.current_step / a.total_steps) * 100}%` : '0%' }"
-                  ></div>
-                </div>
-                <span class="text-[10px] text-slate-400">{{ a.current_step }}/{{ a.total_steps }}</span>
-              </div>
-            </td>
-            <td class="px-4 py-2.5 text-xs text-slate-400">{{ formatTime(a.created_at) }}</td>
-          </tr>
-        </tbody>
-      </table>
-
-      <!-- Mobile -->
-      <div v-if="!loading && activities.length > 0" class="md:hidden divide-y divide-slate-100">
-        <div v-for="a in activities" :key="a.id" class="p-3">
-          <div class="flex items-start justify-between gap-2 mb-2">
-            <div class="flex-1 min-w-0">
-              <div class="text-sm font-medium text-slate-700 line-clamp-1">{{ a.content_title || '-' }}</div>
-              <div class="text-xs text-slate-400 mt-0.5">{{ a.template_name || '-' }}</div>
-            </div>
-            <span class="inline-flex px-2 py-0.5 text-xs font-medium rounded-md shrink-0" :class="statusStyles[a.status] || 'bg-slate-100 text-slate-500'">
-              {{ statusLabels[a.status] || a.status }}
-            </span>
-          </div>
-          <div class="flex items-center gap-2 text-xs text-slate-400">
-            <span>{{ a.current_step }}/{{ a.total_steps }}</span>
-            <span>{{ formatTime(a.created_at) }}</span>
-          </div>
-        </div>
       </div>
     </div>
 

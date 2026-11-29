@@ -224,7 +224,7 @@ prompt_templates、system_settings：独立表
 | `raw_data` | JSONB | 是 |  |  |
 | `body` | TEXT | 是 |  |  |
 | `analysis_result` | JSONB | 是 |  |  |
-| `pipeline_status` | VARCHAR | 否 | `pending`（库级） |  |
+| `pipeline_status` | VARCHAR | 否 | `ready`（库级） |  |
 | `published_at` | DATETIME | 是 |  |  |
 | `collected_at` | DATETIME | 是 | （ORM 端） |  |
 | `title_hash` | BIGINT | 是 |  |  |
@@ -332,72 +332,6 @@ prompt_templates、system_settings：独立表
 - 索引 `ix_item_states_lead_at`: (lead_at)
 - 索引 `ix_item_states_status`: (status)
 
-#### pipeline_executions
-
-流水线执行记录。
-
-| 列 | 类型 | 可空 | 默认 | 约束 |
-|---|---|---|---|---|
-| `id` | VARCHAR | 否 | （ORM 端） | PK |
-| `content_id` | VARCHAR | 否 |  | FK → content_items.id（ON DELETE CASCADE） |
-| `source_id` | VARCHAR | 是 |  | FK → source_configs.id（ON DELETE SET NULL） |
-| `template_id` | VARCHAR | 是 |  | FK → pipeline_templates.id（ON DELETE SET NULL） |
-| `template_name` | VARCHAR | 是 |  |  |
-| `status` | VARCHAR | 是 | `pending`（ORM 端） |  |
-| `current_step` | INTEGER | 是 | `0`（ORM 端） |  |
-| `total_steps` | INTEGER | 是 | `0`（ORM 端） |  |
-| `trigger_source` | VARCHAR | 是 | `manual`（ORM 端） |  |
-| `error_message` | TEXT | 是 |  |  |
-| `started_at` | DATETIME | 是 |  |  |
-| `completed_at` | DATETIME | 是 |  |  |
-| `created_at` | DATETIME | 是 | （ORM 端） |  |
-
-- 索引 `ix_pexec_content_id`: (content_id)
-- 索引 `ix_pexec_created_at`: (created_at)
-- 索引 `ix_pexec_source_id`: (source_id)
-- 索引 `ix_pexec_status`: (status)
-
-#### pipeline_steps
-
-流水线步骤执行记录。
-
-| 列 | 类型 | 可空 | 默认 | 约束 |
-|---|---|---|---|---|
-| `id` | VARCHAR | 否 | （ORM 端） | PK |
-| `pipeline_id` | VARCHAR | 否 |  | FK → pipeline_executions.id（ON DELETE CASCADE） |
-| `step_index` | INTEGER | 否 |  |  |
-| `step_type` | VARCHAR | 否 |  |  |
-| `step_config` | JSONB | 是 |  |  |
-| `is_critical` | BOOLEAN | 是 | `False`（ORM 端） |  |
-| `status` | VARCHAR | 是 | `pending`（ORM 端） |  |
-| `input_data` | JSONB | 是 |  |  |
-| `output_data` | JSONB | 是 |  |  |
-| `error_message` | TEXT | 是 |  |  |
-| `retry_count` | INTEGER | 是 | `0`（ORM 端） |  |
-| `started_at` | DATETIME | 是 |  |  |
-| `completed_at` | DATETIME | 是 |  |  |
-| `created_at` | DATETIME | 是 | （ORM 端） |  |
-
-- 索引 `ix_pstep_pipeline_id`: (pipeline_id)
-- 索引 `ix_pstep_status`: (status)
-
-#### pipeline_templates
-
-流水线模板：显式定义全部步骤。
-
-| 列 | 类型 | 可空 | 默认 | 约束 |
-|---|---|---|---|---|
-| `id` | VARCHAR | 否 | （ORM 端） | PK |
-| `name` | VARCHAR | 否 |  |  |
-| `description` | TEXT | 是 |  |  |
-| `steps_config` | JSONB | 否 |  |  |
-| `is_builtin` | BOOLEAN | 是 | `False`（ORM 端） |  |
-| `is_active` | BOOLEAN | 是 | `True`（ORM 端） |  |
-| `created_at` | DATETIME | 是 | （ORM 端） |  |
-| `updated_at` | DATETIME | 是 | （ORM 端） |  |
-
-- 唯一约束 `None`: (name)
-
 #### platform_credentials
 
 平台凭证（`credential_data` Fernet 加密）。
@@ -416,22 +350,6 @@ prompt_templates、system_settings：独立表
 | `updated_at` | DATETIME | 是 | （ORM 端） |  |
 
 - 索引 `ix_credential_platform`: (platform)
-
-#### prompt_templates
-
-提示词模板。
-
-| 列 | 类型 | 可空 | 默认 | 约束 |
-|---|---|---|---|---|
-| `id` | VARCHAR | 否 | （ORM 端） | PK |
-| `name` | VARCHAR | 否 |  |  |
-| `template_type` | VARCHAR | 是 | `news_analysis`（ORM 端） |  |
-| `system_prompt` | TEXT | 是 |  |  |
-| `user_prompt` | TEXT | 否 |  |  |
-| `output_format` | TEXT | 是 |  |  |
-| `is_default` | BOOLEAN | 是 | `False`（ORM 端） |  |
-| `created_at` | DATETIME | 是 | （ORM 端） |  |
-| `updated_at` | DATETIME | 是 | （ORM 端） |  |
 
 #### source_configs
 
@@ -453,7 +371,6 @@ prompt_templates、system_settings：独立表
 | `periodicity_updated_at` | DATETIME | 是 |  |  |
 | `hotspot_level` | VARCHAR | 是 |  |  |
 | `hotspot_detected_at` | DATETIME | 是 |  |  |
-| `pipeline_template_id` | VARCHAR | 是 |  | FK → pipeline_templates.id（ON DELETE SET NULL） |
 | `config_json` | JSONB | 是 |  |  |
 | `credential_id` | VARCHAR | 是 |  | FK → platform_credentials.id（ON DELETE SET NULL） |
 | `auto_cleanup_enabled` | BOOLEAN | 是 | `False`（ORM 端） |  |

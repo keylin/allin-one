@@ -28,7 +28,6 @@ from app.models.content import (
     ItemState,
     SourceConfig,
 )
-from app.models.pipeline import PipelineExecution, PipelineStatus
 from app.services.blob_store import blobs_dir
 from app.services.dedup import is_duplicate_clause, is_not_duplicate_clause
 from app.services.system_health import source_health
@@ -36,7 +35,6 @@ from app.services.system_health import source_health
 router = APIRouter()
 
 _NO_DUP = and_(is_not_duplicate_clause(), FEED_SCOPE)
-_PIPELINE_FAILED_WINDOW_HOURS = 24
 
 
 @router.get("/stats")
@@ -68,22 +66,6 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
         or 0
     )
 
-    now = utcnow()
-    failed_since = now - timedelta(hours=_PIPELINE_FAILED_WINDOW_HOURS)
-    pipeline_row = db.query(
-        func.count(case((PipelineExecution.status == PipelineStatus.RUNNING.value, 1))).label("running"),
-        func.count(case((PipelineExecution.status == PipelineStatus.PENDING.value, 1))).label("pending"),
-        func.count(
-            case(
-                (
-                    (PipelineExecution.status == PipelineStatus.FAILED.value)
-                    & (PipelineExecution.created_at >= failed_since),
-                    1,
-                )
-            )
-        ).label("failed_recent"),
-    ).one()
-
     contents_total = db.query(func.count(ContentItem.id)).filter(_NO_DUP).scalar() or 0
 
     return {
@@ -93,10 +75,6 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
             "contents_today": contents_today,
             "contents_yesterday": contents_yesterday,
             "contents_total": contents_total,
-            "pipelines_running": pipeline_row.running,
-            "pipelines_failed": pipeline_row.failed_recent,
-            "pipelines_failed_window_hours": _PIPELINE_FAILED_WINDOW_HOURS,
-            "pipelines_pending": pipeline_row.pending,
             "as_of": datetime.now().strftime("%Y-%m-%d %H:%M"),
         },
         "message": "ok",
@@ -621,41 +599,3 @@ def get_user_behavior_stats(
         },
         "message": "ok",
     }
-
-
-@router.get("/recent-activity")
-def get_recent_activity(
-    limit: int = Query(10, ge=1, le=50),
-    db: Session = Depends(get_db),
-):
-    executions = (
-        db.query(PipelineExecution)
-        .order_by(PipelineExecution.created_at.desc())
-        .limit(limit)
-        .all()
-    )
-    content_ids = {ex.content_id for ex in executions if ex.content_id}
-    contents = (
-        db.query(ContentItem.id, ContentItem.title).filter(ContentItem.id.in_(content_ids)).all()
-        if content_ids
-        else []
-    )
-    content_map = {c.id: c.title for c in contents}
-
-    data = [
-        {
-            "id": ex.id,
-            "content_id": ex.content_id,
-            "content_title": content_map.get(ex.content_id),
-            "template_name": ex.template_name,
-            "status": ex.status,
-            "trigger_source": ex.trigger_source,
-            "current_step": ex.current_step,
-            "total_steps": ex.total_steps,
-            "started_at": ex.started_at.isoformat() if ex.started_at else None,
-            "completed_at": ex.completed_at.isoformat() if ex.completed_at else None,
-            "created_at": ex.created_at.isoformat() if ex.created_at else None,
-        }
-        for ex in executions
-    ]
-    return {"code": 0, "data": data, "message": "ok"}

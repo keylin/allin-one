@@ -384,3 +384,28 @@ def execute_promotion(db: Session, doc_id: str) -> tuple[bool, str]:
     if not rewritten_ok:
         reasons.append("img_rewrite_incomplete")
     return False, ",".join(reasons)
+
+
+def execute_video_file_download(db: Session, content_id: str) -> tuple[bool, str]:
+    """执行手动视频下载条目 (`kind=file`) 的 yt-dlp 资源落地（D22, D38）"""
+    item = db.get(ContentItem, content_id)
+    if not item:
+        return False, "content not found"
+
+    item.pipeline_status = PipelineItemStatus.PROCESSING.value
+    db.commit()
+
+    assets = (
+        db.query(Asset)
+        .filter(Asset.content_id == item.id, Asset.state != "landed")
+        .all()
+    )
+    ok = bool(assets)
+    for asset in assets:
+        if not asset.source_url or not _download_video_with_ytdlp(db, item, asset, asset.source_url):
+            ok = False
+
+    item.pipeline_status = PipelineItemStatus.READY.value if ok else PipelineItemStatus.FAILED.value
+    item.updated_at = utcnow()
+    db.commit()
+    return ok, ("ready" if ok else "video_download_failed")
