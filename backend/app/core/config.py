@@ -45,9 +45,12 @@ class Settings(BaseSettings):
 
     # File Storage
     DATA_DIR: str = "data"
+    BLOBS_DIR: str = "data/blobs"
+    EXPORT_DIR: str = "data/export"
     MEDIA_DIR: str = "data/media"
     REPORTS_DIR: str = "data/reports"
     LOG_DIR: str = "data/logs"
+    INLINE_ASSET_MAX_BYTES: int = 5 * 1024 * 1024  # 5MB 阈值（D26）：小于进 PG bytea，否则进 blobs
 
     class Config:
         env_file = ".env"

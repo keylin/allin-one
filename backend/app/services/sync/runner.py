@@ -104,14 +104,26 @@ async def start_sync(db: Session, source: SourceConfig, options: dict | None = N
     return progress
 
 
-def run_push_sync(db: Session, source: SourceConfig, upsert, items: list[dict]) -> dict:
-    """执行一次外部推送的落库，并留下运行记录
-
-    外部脚本 / Fountain 客户端经推送 API 写入时，此前不留任何痕迹：成功与否、何时同步过、
-    写了多少，服务端都查不到（审计 §3-C，18 条入口路径里 9 条无痕）。这里与内置同步共用
-    sync_task_progress，options_json._trigger = "push" 以示区分。
-    """
+def run_push_sync(
+    db: Session,
+    source: SourceConfig,
+    upsert,
+    items: list[dict],
+    *,
+    raw_payload: dict | list | None = None,
+    **upsert_kwargs,
+) -> dict:
+    """执行一次外部推送的落库：先按源策略落 `captures` 原件，再写条目与事件，并留下运行记录"""
     started = utcnow()
+    spec = get_spec(source.source_type)
+    capture_id = None
+    if spec and spec.captures_raw:
+        from app.services.blob_store import record_capture
+        cap, _ = record_capture(
+            db, source.id, raw_payload if raw_payload is not None else {"items": items}
+        )
+        capture_id = cap.id
+
     progress = SyncTaskProgress(
         id=uuid.uuid4().hex,
         source_id=source.id,
@@ -119,14 +131,14 @@ def run_push_sync(db: Session, source: SourceConfig, upsert, items: list[dict]) 
         phase="syncing",
         total=len(items),
         started_at=started,
-        options_json={"_trigger": "push"},
+        options_json={"_trigger": "push", "capture_id": capture_id},
     )
     db.add(progress)
     db.commit()
     progress_id, source_id = progress.id, source.id
 
     try:
-        stats = upsert(db, source, items)
+        stats = upsert(db, source, items, capture_id=capture_id, **upsert_kwargs)
     except Exception as e:
         db.rollback()
         row = db.get(SyncTaskProgress, progress_id)

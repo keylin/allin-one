@@ -7,7 +7,6 @@ import ImageLightbox from '@/components/image-lightbox.vue'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import { formatTimeFull, formatTimeShort } from '@/utils/time'
-import { toggleMediaFavorite } from '@/api/media'
 import { useToast } from '@/composables/useToast'
 
 const props = defineProps({
@@ -42,27 +41,24 @@ const dupExpanded = ref(false)
 
 // --- Computed ---
 
-// 从 raw_data 或 media_items 提取可嵌入的视频 URL（Bilibili / YouTube）
+const isEmbeddablePlatform = (url) =>
+  url && (url.includes('bilibili.com') || url.includes('youtube.com') || url.includes('youtu.be'))
+
+// 从 item.url / raw_data / assets 提取可嵌入的视频 URL（Bilibili / YouTube）
 const embeddableVideoUrl = computed(() => {
   if (!props.item) return null
-  // 1. 从 raw_data 中提取
+  if (isEmbeddablePlatform(props.item.url)) return props.item.url
   try {
     const raw = typeof props.item.raw_data === 'string'
       ? JSON.parse(props.item.raw_data)
       : props.item.raw_data
-    if (raw?.url && (raw.url.includes('bilibili.com') || raw.url.includes('youtube.com') || raw.url.includes('youtu.be'))) {
-      return raw.url
-    }
+    const rawUrl = raw?.url || raw?.link
+    if (isEmbeddablePlatform(rawUrl)) return rawUrl
   } catch { /* ignore */ }
-  // 2. 从 media_items 中提取
-  const videoItem = props.item.media_items?.find(m =>
-    m.media_type === 'video' && m.original_url && (
-      m.original_url.includes('bilibili.com') ||
-      m.original_url.includes('youtube.com') ||
-      m.original_url.includes('youtu.be')
-    )
+  const videoAsset = props.item.assets?.find(a =>
+    (a.mime || '').startsWith('video/') && isEmbeddablePlatform(a.source_url)
   )
-  if (videoItem) return videoItem.original_url
+  if (videoAsset) return videoAsset.source_url
   return null
 })
 
@@ -86,8 +82,8 @@ const renderedAnalysis = computed(() => {
 })
 
 const renderedContent = computed(() => {
-  if (!props.item?.processed_content) return ''
-  const text = props.item.processed_content
+  if (!props.item?.body) return ''
+  const text = props.item.body
   // HTML 内容 → DOMPurify 清理后直接渲染
   if (/<[a-z][\s\S]*>/i.test(text)) {
     return DOMPurify.sanitize(text, {
@@ -144,18 +140,18 @@ const renderedRawContent = computed(() => {
 
 const hasRawContent = computed(() => renderedRawContent.value.length > 0)
 
-// 音频媒体项
+// 音频 Asset（已落地走 /api/assets/{id}，引用态走 source_url）
 const audioMedia = computed(() => {
-  return props.item?.media_items?.find(m => m.media_type === 'audio' && m.original_url)
+  return props.item?.assets?.find(a => (a.mime || '').startsWith('audio/') && a.url)
 })
 
-// 音频播放地址：已下载用本地 stream API，否则用远程 URL
-const audioPlayUrl = computed(() => {
-  if (!audioMedia.value) return ''
-  if (audioMedia.value.status === 'downloaded') {
-    return `/api/audio/${props.item.id}/stream`
-  }
-  return audioMedia.value.original_url
+const audioPlayUrl = computed(() => audioMedia.value?.url || '')
+
+const savedPlaybackPos = computed(() => {
+  const pos = props.item?.state?.extra?.position
+  if (typeof pos === 'number') return pos
+  if (pos && typeof pos === 'object' && typeof pos.seconds === 'number') return pos.seconds
+  return 0
 })
 
 // 解析 raw_data
@@ -172,12 +168,12 @@ const parsedRawData = computed(() => {
 const podcastMeta = computed(() => parsedRawData.value?.podcast_meta || null)
 const itunesMeta = computed(() => parsedRawData.value?.itunes || null)
 
-// 已下载的视频 MediaItem → 本地 Artplayer 播放（支持画中画、销毁时自动后台续播音轨）
+// 已落地的视频 Asset → 本地 Artplayer 播放
 const downloadedVideo = computed(() => {
-  return props.item?.media_items?.find(m => m.media_type === 'video' && m.status === 'downloaded')
+  return props.item?.assets?.find(a => (a.mime || '').startsWith('video/') && a.state === 'landed' && a.url)
 })
 const anyVideoMedia = computed(() => {
-  return props.item?.media_items?.find(m => m.media_type === 'video')
+  return props.item?.assets?.find(a => (a.mime || '').startsWith('video/'))
 })
 
 // 本地播放失败时回退到嵌入播放
@@ -196,16 +192,15 @@ function onVideoPlayerError() {
 
 // 是否两个版本都有内容，支持切换
 const hasBothVersions = computed(() => {
-  return !!props.item?.processed_content && hasRawContent.value
+  return !!props.item?.body && hasRawContent.value
 })
 
 // 当前展示的正文 HTML（根据 contentViewMode 选择）
 const displayedBodyHtml = computed(() => {
   const mode = contentViewMode.value
   if (mode === 'raw' && hasRawContent.value) return renderedRawContent.value
-  if (mode === 'processed' && props.item?.processed_content) return renderedContent.value
-  // 'best' 模式：优先 processed，否则 raw
-  if (props.item?.processed_content) return renderedContent.value
+  if (mode === 'processed' && props.item?.body) return renderedContent.value
+  if (props.item?.body) return renderedContent.value
   if (hasRawContent.value) return renderedRawContent.value
   return ''
 })
@@ -214,12 +209,11 @@ const displayedBodyHtml = computed(() => {
 const currentViewLabel = computed(() => {
   if (contentViewMode.value === 'raw') return '原文'
   if (contentViewMode.value === 'processed') return '处理版'
-  // best 模式下显示实际选中的版本
-  return props.item?.processed_content ? '处理版' : '原文'
+  return props.item?.body ? '处理版' : '原文'
 })
 
 function toggleContentView() {
-  if (contentViewMode.value === 'raw' || (contentViewMode.value === 'best' && !props.item?.processed_content)) {
+  if (contentViewMode.value === 'raw' || (contentViewMode.value === 'best' && !props.item?.body)) {
     contentViewMode.value = 'processed'
   } else {
     contentViewMode.value = 'raw'
@@ -248,57 +242,20 @@ const lightboxVisible = ref(false)
 const lightboxImages = ref([])
 const lightboxIndex = ref(0)
 
-// Local media item favorited state (keyed by media item id)
-const mediaFavorited = ref({})
-
-async function handleMediaFavorite(mi) {
-  const prev = mediaFavorited.value[mi.id] !== undefined ? mediaFavorited.value[mi.id] : mi.is_favorited
-  mediaFavorited.value = { ...mediaFavorited.value, [mi.id]: !prev }
-  try {
-    const res = await toggleMediaFavorite(mi.id)
-    if (res.code === 0) {
-      mediaFavorited.value = { ...mediaFavorited.value, [mi.id]: res.data.is_favorited }
-      toast.success(res.data.is_favorited ? '已收藏' : '已取消收藏')
-    } else {
-      mediaFavorited.value = { ...mediaFavorited.value, [mi.id]: prev }
-      toast.error('操作失败')
-    }
-  } catch {
-    mediaFavorited.value = { ...mediaFavorited.value, [mi.id]: prev }
-    toast.error('网络错误')
-  }
-}
-
-function isMediaFavorited(mi) {
-  return mediaFavorited.value[mi.id] !== undefined ? mediaFavorited.value[mi.id] : (mi.is_favorited || false)
-}
-
 function handleContentDblClick(e) {
   const img = e.target.closest('img')
   if (!img) return
   e.preventDefault()
 
   const container = e.currentTarget
-  const imageMediaItems = props.item?.media_items?.filter(m => m.media_type === 'image') || []
-
   const allImgs = Array.from(container.querySelectorAll('img'))
-    .filter(el => el.src && !el.src.startsWith('data:'))
-    .map(el => {
-      const src = el.src
-      // Try to match to a MediaItem by filename
-      const filename = src.split('/').pop()
-      const mi = imageMediaItems.find(m => m.local_path && m.local_path.split('/').pop() === filename)
-      if (mi) {
-        return { url: src, id: mi.id, isFavorited: isMediaFavorited(mi) }
-      }
-      return src
-    })
+    .map(el => el.src)
+    .filter(src => src && !src.startsWith('data:'))
 
   if (!allImgs.length) return
 
   lightboxImages.value = allImgs
-  const clickedSrc = img.src
-  const idx = allImgs.findIndex(item => (typeof item === 'string' ? item : item.url) === clickedSrc)
+  const idx = allImgs.indexOf(img.src)
   lightboxIndex.value = idx >= 0 ? idx : 0
   lightboxVisible.value = true
 }
@@ -483,14 +440,16 @@ defineExpose({ resetViewMode })
   <div :class="isMobileOverlay ? 'flex flex-col min-h-[50vh]' : ''">
     <!-- 视频播放器 -->
     <div :class="isMobileOverlay ? 'px-4 py-2' : ''">
-      <!-- 视频：已下载 → 本地播放（失败则回退嵌入） -->
+      <!-- 视频：已落地 → 本地播放（失败则回退嵌入） -->
       <VideoPlayer
         v-if="downloadedVideo && !videoPlayerFailed"
         ref="videoPlayerRef"
         :key="'lvp-' + item.id"
         :content-id="item.id"
+        :video-url="downloadedVideo.url"
+        :poster-url="item.cover_url || ''"
         :title="item.title || '视频播放'"
-        :saved-position="downloadedVideo.playback_position || 0"
+        :saved-position="savedPlaybackPos"
         @error="onVideoPlayerError"
       />
       <!-- 视频：可嵌入 → iframe 播放 -->
@@ -500,7 +459,7 @@ defineExpose({ resetViewMode })
         :video-url="embeddableVideoUrl"
         :title="item.title || '视频播放'"
       />
-      <!-- 视频：未下载且无嵌入源 → 状态提示 -->
+      <!-- 视频：未落地且无嵌入源 → 状态提示 -->
       <div
         v-else-if="anyVideoMedia"
         class="bg-slate-100 rounded-xl flex items-center justify-center"
@@ -510,7 +469,7 @@ defineExpose({ resetViewMode })
           <svg class="w-10 h-10 mx-auto mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
             <path stroke-linecap="round" stroke-linejoin="round" d="m15.75 10.5 4.72-4.72a.75.75 0 0 1 1.28.53v11.38a.75.75 0 0 1-1.28.53l-4.72-4.72M4.5 18.75h9a2.25 2.25 0 0 0 2.25-2.25v-9a2.25 2.25 0 0 0-2.25-2.25h-9A2.25 2.25 0 0 0 2.25 7.5v9a2.25 2.25 0 0 0 2.25 2.25Z" />
           </svg>
-          <p class="text-sm font-medium">{{ anyVideoMedia.status === 'failed' ? '视频下载失败' : '视频下载中...' }}</p>
+          <p class="text-sm font-medium">{{ anyVideoMedia.meta?.error ? '视频下载失败' : '视频待落地...' }}</p>
         </div>
       </div>
     </div>
@@ -522,57 +481,12 @@ defineExpose({ resetViewMode })
         :key="'ap-' + item.id"
         :audio-url="audioPlayUrl"
         :title="item.title"
-        :artwork-url="podcastMeta?.artwork_url || itunesMeta?.image || ''"
+        :artwork-url="item.cover_url || podcastMeta?.artwork_url || itunesMeta?.image || ''"
         :duration="itunesMeta?.duration || ''"
         :episode="itunesMeta?.episode || ''"
         :content-id="item.id"
-        :playback-position="item.media_items?.find(m => m.media_type === 'audio')?.playback_position || 0"
+        :playback-position="savedPlaybackPos"
       />
-    </div>
-
-    <!-- 媒体项收藏条（多个 video/audio/image MediaItem 时显示） -->
-    <div
-      v-if="item.media_items?.filter(m => ['video','audio','image'].includes(m.media_type)).length > 0"
-      :class="isMobileOverlay ? 'px-4 py-1' : 'py-1'"
-    >
-      <div class="flex flex-wrap gap-2">
-        <div
-          v-for="mi in item.media_items.filter(m => ['video','audio','image'].includes(m.media_type))"
-          :key="mi.id"
-          class="group inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-xs transition-all"
-          :class="isMediaFavorited(mi)
-            ? 'bg-amber-50 border-amber-200 text-amber-700'
-            : 'bg-slate-50 border-slate-200 text-slate-500 hover:border-slate-300'"
-        >
-          <!-- 图标 -->
-          <svg v-if="mi.media_type === 'video'" class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
-          </svg>
-          <svg v-else-if="mi.media_type === 'audio'" class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M9 9l10.5-3m0 6.553v3.75a2.25 2.25 0 01-1.632 2.163l-1.32.377a1.803 1.803 0 11-.99-3.467l2.31-.66a2.25 2.25 0 001.632-2.163zm0 0V2.25L9 5.25v10.303m0 0v3.75a2.25 2.25 0 01-1.632 2.163l-1.32.377a1.803 1.803 0 01-.99-3.467l2.31-.66A2.25 2.25 0 009 15.553z" />
-          </svg>
-          <svg v-else class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 001.5-1.5V6a1.5 1.5 0 00-1.5-1.5H3.75A1.5 1.5 0 002.25 6v12a1.5 1.5 0 001.5 1.5zm10.5-11.25h.008v.008h-.008V8.25zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z" />
-          </svg>
-          <!-- 状态 -->
-          <span class="truncate max-w-[60px]">{{ mi.filename || mi.media_type }}</span>
-          <span
-            class="w-1.5 h-1.5 rounded-full shrink-0"
-            :class="mi.status === 'downloaded' ? 'bg-emerald-400' : mi.status === 'failed' ? 'bg-rose-400' : 'bg-slate-300'"
-          />
-          <!-- 收藏按钮 -->
-          <button
-            class="shrink-0 transition-colors"
-            :class="isMediaFavorited(mi) ? 'text-amber-500' : 'text-slate-300 hover:text-amber-400'"
-            :title="isMediaFavorited(mi) ? '取消收藏' : '收藏此媒体'"
-            @click.stop="handleMediaFavorite(mi)"
-          >
-            <svg class="w-3 h-3" :fill="isMediaFavorited(mi) ? 'currentColor' : 'none'" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z" />
-            </svg>
-          </button>
-        </div>
-      </div>
     </div>
 
     <!-- AI 分析结果 -->

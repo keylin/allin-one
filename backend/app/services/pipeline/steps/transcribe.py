@@ -94,7 +94,7 @@ def _handle_transcribe_content(context: dict) -> dict:
         with SessionLocal() as db:
             content = db.get(ContentItem, context["content_id"])
             if content:
-                content.processed_content = text
+                content.body = text
                 db.commit()
 
         return {"status": "transcribed", "text_length": len(text), "source": "subtitle_file"}
@@ -125,7 +125,7 @@ def _handle_transcribe_content(context: dict) -> dict:
         with SessionLocal() as db:
             content = db.get(ContentItem, context["content_id"])
             if content:
-                content.processed_content = text
+                content.body = text
                 db.commit()
 
         return {"status": "transcribed", "text_length": len(text), "source": "whisper_asr"}

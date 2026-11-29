@@ -36,7 +36,7 @@ def _handle_publish_content(context: dict) -> dict:
             payload = {
                 "title": content.title,
                 "url": content.url,
-                "summary": (content.processed_content or "")[:500],
+                "summary": (content.body or "")[:500],
                 "analysis_result": content.analysis_result,
                 "source_name": source.name if source else None,
             }
@@ -75,7 +75,7 @@ def _handle_publish_content(context: dict) -> dict:
                 "title": content.title,
                 "url": content.url,
                 "author": content.author,
-                "processed_content": content.processed_content,
+                "processed_content": content.body,
                 "analysis_result": content.analysis_result,
             }
             smtp_host_val = smtp_host.value
@@ -116,7 +116,7 @@ def _handle_publish_content(context: dict) -> dict:
                 "title": content.title,
                 "url": content.url,
                 "author": content.author,
-                "processed_content": content.processed_content,
+                "processed_content": content.body,
                 "analysis_result": content.analysis_result,
             }
 

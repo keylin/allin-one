@@ -269,7 +269,6 @@ function syncQueryParams() {
   if (filterStatus.value) query.status = filterStatus.value
   if (activeMediaType.value === 'video') query.has_video = '1'
   if (activeMediaType.value === 'audio') query.has_audio = '1'
-  if (activeMediaType.value === 'ebook') query.has_ebook = '1'
   if (sortBy.value !== 'published_at') query.sort_by = sortBy.value
   if (showFavoritesOnly.value) query.favorites = '1'
   if (!showUnreadOnly.value) query.unread = '0'
@@ -386,7 +385,7 @@ function selectItem(item) {
   if (rightPanelRef.value) rightPanelRef.value.scrollTop = 0
   // [B] 点击选中走 markAsRead 统一路径（乐观更新）
   markAsRead(item.id)
-  // 真正打开详情：记录 view_count / opened_at，仪表盘阅读统计以此为准（滚动自动已读不算）
+  // 真正打开详情：记录 opened 事件与已读状态，仪表盘阅读统计以 opened 事件为准（滚动自动已读不算）
   incrementView(item.id).catch(() => {})
   loadDetail(item.id)
 }
@@ -532,10 +531,7 @@ async function handleMarkAllRead() {
     if (res.code === 0) {
       // 更新本地列表状态
       items.value.forEach(item => {
-        if ((item.view_count || 0) === 0) {
-          item.view_count = 1
-          item.last_viewed_at = new Date().toISOString()
-        }
+        item.is_unread = false
       })
       await loadStats()
       toastSuccess(`已标记 ${res.data.updated} 条为已读`)
@@ -638,11 +634,8 @@ function handleKeydown(e) {
   if (e.key === 'm') {
     if (selectedId.value) {
       const item = items.value.find(i => i.id === selectedId.value)
-      if (item) {
-        if ((item.view_count || 0) === 0) {
-          markAsRead(item.id)
-        }
-        // Note: toggling back to unread would need an API call; for now just mark read
+      if (item && item.is_unread !== false) {
+        markAsRead(item.id)
       }
     }
     return

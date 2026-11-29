@@ -77,13 +77,13 @@ class ScraperCollector(BaseCollector):
                 ).hexdigest()
 
                 content_item = ContentItem(
-                    kind=ContentKind.ARTICLE.value,
+                    kind=ContentKind.POST.value,
                     source_id=source.id,
                     title=title[:500],
                     external_id=external_id,
                     url=abs_link or source.url,
                     author=author,
-                    status=ContentStatus.PENDING.value,
+                    pipeline_status=ContentStatus.PENDING.value,
                     published_at=None,  # 网页抓取通常无时间戳
                 )
 

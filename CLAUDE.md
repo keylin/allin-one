@@ -13,15 +13,16 @@
 | 后续处理 | 可选流水线（模板显式定义步骤） | 不进流水线，直接 READY；元数据补全各领域自理 |
 | 清理 | 按保留期自动清理，收藏 / 有笔记 / 媒体已收藏的受保护 | **永不自动清理** |
 
-- **内容的领域身份只看 `content_items.kind`**（ContentKind，写入时确定）。不要从 `source_type`、`media_type`、`raw_data` 的键去反推。新增 ContentItem 写入路径必须显式设置 `kind`。
-- **信息流口径统一带 `FEED_SCOPE`**：通用内容列表、未读数、仪表盘、日报、MCP `list_content` 都排除有专属页面的资料库领域（目前是影视）。新增这类统计时别忘了它。
+- **内容的领域身份与策略只看 `backend/app/models/kinds.py`（`content_items.kind`）**：7 个首批领域（`post` / `doc` / `film` / `book` / `note` / `brief` / `file`）共享一张 `content_items` 表，各自的保留期、状态词表、事件词表、检索字段与收藏晋升规则（`post -> doc`）全部声明在 `kinds.py` 注册表。禁止从 `source_type`、媒体 MIME 或 `raw_data` 的键去反推领域身份。
+- **事件为真相，状态为投影**：一切用户表态与互动事实只追加写入 `item_events`（修改与撤销走 `amend` / `retract`，绝不原地 UPDATE/DELETE），`item_states` 的表态字段由 `services/item_events.py` 按优先级（`manual`/`avatar:*` > `sync:*`）确定性投影生成；观测字段（`progress` / `extra.position`）直接写 `item_states`。
+- **双后端去重存储与从属资源（`captures` + `assets`）**：关于我的原始载荷写 `captures`（本体存 `data/blobs/<sha256>`）；条目从属资源写 `assets`（`referenced -> landed`），`< 5MB` 内联存 PostgreSQL `assets.data`（`bytea`, `STORAGE EXTERNAL`），`>= 5MB` 存 `data/blobs/<sha256>`，统一经 `/api/assets/{asset_id}`（支持 ETag 与 HTTP Range）读取，不再有独立 `media_items` 表或 `/media` 页面。
+- **通用接口与分层清理**：REST 统一收敛到 `/api/content`（列表 / 分面 `/facets` / 事件 `/events` / 检索 `/search` / 标记 `/{id}/mark`）与 `/api/sync/push`；MCP 统一为 `list_items` / `get_item` / `search_items` / `mark_items` / `get_series`。流过期条目在 `services/content_retention.py` 中分层处理：无事件直接删除，有事件压缩为轻量壳（保留标题与事件时间线，回收正文与文件）。
+- **信息流口径统一带 `FEED_SCOPE`**：通用内容列表（未指定 `kind` 时）、未读数、仪表盘默认作用域均读取 `kinds.py` 中 `in_feed=True` 的类型。
 - **关于「源类型」的知识只在 `backend/app/models/source_types.py` 定义一次**：执行器（collector / syncer / push / none）、默认 kind、能否调度、是否需凭证、所属领域、自动同步间隔、是否已实现。新增源类型 = 在注册表加一条 + 写执行器；禁止在别处自维护类型名单或按 `sync.` 前缀判断。`COLLECTOR_MAP` / `SYNC_FETCHERS` 在导入时与注册表对账。
 - **「能不能采集」由注册表在入口处强制**：调度器、采集任务、采集端点对非采集型数据源一律拒绝（400），不写采集记录、不动调度状态。同步型由同步面板 / 自动同步驱动，运行记录在 `sync_task_progress`（内置同步、外部推送都写）；采集型的运行记录在 `collection_records`，它同时是调度算法的输入。
-- **可清理范围与保护条件只在 `services/content_retention.py` 定义**；用户数据类数据源下有内容时拒绝非级联删除（`SourceDeleteBlocked`）。
 - **数据源与流水线解耦**: 数据源只管「从哪来」，流水线只管「怎么处理」，通过 `source.pipeline_template_id` FK 绑定；流水线步骤全部来自模板，Orchestrator 不自动注入，无模板绑定时内容直接 READY。
-- **媒体项独立**: ContentItem 没有 media_type 字段，媒体通过 MediaItem 一对多关联。MediaType 描述一个媒体文件是什么；ContentKind 描述一条内容属于哪个领域（带视频的 RSS 文章仍是 `article`）。
 - **全文抓取分级**: L1 HTTP → L2 Crawl4AI → L3 Browserless，按需升级。
-- **金融数据不走 ContentItem**: AkShare 采集器写 `finance_data_points` 列式表、不产出内容。领域实体需要列式查询时，这是落地先例。
+- **时序数据走 `data_points`**：无主语的时间序列（金融指标等）登记于 `backend/app/models/series_registry.py`，统一写 `data_points` 列式表、不产出 `ContentItem`。
 - **数据目录**: `data/` 在项目根目录（非 backend/data/），backend 和 worker 共享同一挂载
 - **迁移先于切换**: `deploy-home-server.sh` 用新镜像跑迁移成功后才重建容器，所以迁移必须对旧代码向后兼容（加列 / 加表 / 加索引）；破坏性变更拆两次发布。
 
@@ -127,7 +128,7 @@ vim scripts/utils/cleanup_data.py
 - `docs/system_design.md` — 系统架构与 API 规范
 - `docs/business_glossary.md` — 业务术语与枚举定义
 - `docs/audit_2026-09_architecture.md` — 2026-09 架构审计：现状、根因、目标模型、分阶段对齐记录
-- `docs/design_data_model.md` — 个人内容系统的数据模型与存储模型（v1.1：事件为真相、状态为投影、采集原件、两真相单元、kinds 策略字段）。决策与待定项在 the-one `_spec/决策记录.md`（现状 / 目标规格在 `_spec/base`、`_spec/goal`）
+- `docs/design_data_model.md` — 个人内容系统的数据模型与存储模型（v1.3.2：灵魂三原则、8 表 + 3 注册表、事件为真相/状态为投影、5MB 双后端存储、5 阶段演进路线）。决策与待定项在 the-one `_spec/决策记录.md`（现状 / 目标规格在 `_spec/base`、`_spec/goal`）
 - `backend/CLAUDE.md` — 后端开发规范
 - `backend/app/services/CLAUDE.md` — Pipeline/Collector 开发规范
 - `frontend/CLAUDE.md` — 前端开发规范

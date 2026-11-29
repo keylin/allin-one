@@ -96,9 +96,8 @@ async def check_and_collect_sources(timestamp):
         from app.models.pipeline import PipelineExecution
         from sqlalchemy import not_, exists
 
-        # 限制每次补偿100条，避免1分钟周期下单次查询过多（频率增加5倍）
         orphaned = db.query(ContentItem).filter(
-            ContentItem.status == ContentStatus.PENDING.value,
+            ContentItem.pipeline_status == ContentStatus.PENDING.value,
             ~exists().where(PipelineExecution.content_id == ContentItem.id),
         ).limit(100).all()
 
@@ -399,78 +398,90 @@ def should_run_cleanup(current_time: str, target_time: str) -> bool:
 
 
 async def cleanup_expired_content():
-    """定时清理过期内容
-
-    逻辑:
-    1. 读取全局默认 default_retention_days（未配置时 30 天；0 = 永久保留）
-    2. 遍历网络采集类数据源；用户数据类（sync.* / user.* / file.*，即影视库、书、
-       书签、笔记、上传文件）永不自动清理
-    3. 删除超过保留期且不受保护的内容（级联删除关联数据+媒体文件）
-
-    可清理范围与保护条件统一定义在 app/services/content_retention.py。
-    注: source.auto_cleanup_enabled 目前不参与判定——清理是全局行为，按数据源只能
-    通过 retention_days 调整保留期。
-    """
-    import shutil
-    from pathlib import Path
+    """定时分层清理过期内容（D23, D34: 无事件删除，有事件压缩保留骨架与事件，收藏/线索/derived_from 保护）"""
     from datetime import timedelta
     from app.core.database import SessionLocal
-    from app.core.config import settings
     from app.core.time import utcnow
-    from app.models.content import SourceConfig, ContentItem
+    from app.models.content import SourceConfig
     from app.models.system_setting import SystemSetting
-    from app.services.content_retention import expired_content_query, is_auto_cleanup_eligible
+    from app.services.content_retention import (
+        classify_expired_items,
+        execute_retention_cleanup_for_ids,
+    )
 
     with SessionLocal() as db:
-        # 读取全局默认保留天数
         setting = db.get(SystemSetting, "default_retention_days")
         global_retention = int(setting.value) if setting and setting.value else 30
         if global_retention <= 0:
             logger.info("Cleanup skipped: global retention is 0 (keep forever)")
             return
 
-        sources = db.query(SourceConfig).all()
-
-        if not sources:
-            logger.info("Cleanup: no sources found")
-            return
-
         now = utcnow()
+        sources = db.query(SourceConfig).all()
         total_deleted = 0
+        total_compressed = 0
+        total_blobs = 0
 
         for source in sources:
-            if not is_auto_cleanup_eligible(source):
-                continue
-
-            retention = source.retention_days if source.retention_days and source.retention_days > 0 else global_retention
+            retention = (
+                source.retention_days
+                if source.retention_days and source.retention_days > 0
+                else global_retention
+            )
             cutoff = now - timedelta(days=retention)
-
-            # 查找过期且未保护的内容 ID（仅查 ID 减少内存）
-            expired_ids = [cid for (cid,) in expired_content_query(db, source, cutoff).all()]
-
-            if not expired_ids:
+            to_del, to_comp = classify_expired_items(db, cutoff, source_id=source.id)
+            if not to_del and not to_comp:
                 continue
+            res = execute_retention_cleanup_for_ids(db, to_del, to_comp)
+            total_deleted += res["deleted"]
+            total_compressed += res["compressed"]
+            total_blobs += res["blobs_reclaimed"]
+            logger.info(
+                f"Cleanup [{source.name}]: deleted={res['deleted']}, "
+                f"compressed={res['compressed']}, blobs_reclaimed={res['blobs_reclaimed']}"
+            )
 
-            # 直接删除 content_items，DB CASCADE 自动级联删除
-            # media_items, pipeline_executions, pipeline_steps
-            deleted = db.query(ContentItem).filter(
-                ContentItem.id.in_(expired_ids)
-            ).delete(synchronize_session=False)
+        # 处理无归属数据源 (source_id IS NULL) 的过期 period 条目
+        global_cutoff = now - timedelta(days=global_retention)
+        orphan_del, orphan_comp = classify_expired_items(db, global_cutoff, source_id=None)
+        # classify_expired_items(source_id=None) 查全表，上面按源已清完有 source_id 的条目，剩余即为 source_id IS NULL
+        if orphan_del or orphan_comp:
+            res = execute_retention_cleanup_for_ids(db, orphan_del, orphan_comp)
+            total_deleted += res["deleted"]
+            total_compressed += res["compressed"]
+            total_blobs += res["blobs_reclaimed"]
 
-            db.commit()
+        logger.info(
+            f"Cleanup complete: deleted={total_deleted}, compressed={total_compressed}, "
+            f"blobs_reclaimed={total_blobs}"
+        )
 
-            # 清理媒体文件
-            media_base = Path(settings.MEDIA_DIR)
-            audio_base = media_base / "audio"
-            for item_id in expired_ids:
-                for d in [media_base / item_id, audio_base / item_id]:
-                    if d.is_dir():
-                        shutil.rmtree(d, ignore_errors=True)
 
-            total_deleted += deleted
-            logger.info(f"Cleanup [{source.name}]: deleted {deleted} expired items (retention={retention}d)")
+@proc_app.periodic(cron="45 3 * * *")
+@proc_app.task(queue="scheduled", queueing_lock="blob_gc")
+async def scheduled_blob_gc(timestamp):
+    """每日 03:45 UTC 回收无引用且超过 24h 宽限期的磁盘大文件 blob"""
+    from app.core.database import SessionLocal
+    from app.services.blob_store import gc_unreferenced_blobs
 
-        logger.info(f"Cleanup complete: {total_deleted} items deleted from {len(sources)} sources")
+    with SessionLocal() as db:
+        stats = gc_unreferenced_blobs(db, grace_seconds=86400)
+        logger.info(f"[blob_gc] {stats}")
+
+
+@proc_app.periodic(cron="0 4 * * 0")
+@proc_app.task(queue="scheduled", queueing_lock="blob_verify")
+async def scheduled_blob_verify(timestamp):
+    """每周日 04:00 UTC 巡检已落地的 blob 引用与哈希一致性"""
+    from app.core.database import SessionLocal
+    from app.services.blob_store import verify_blobs
+
+    with SessionLocal() as db:
+        report = verify_blobs(db, check_hash=True)
+        if not report["ok"]:
+            logger.error(f"[blob_verify] INCONSISTENCY DETECTED: {report}")
+        else:
+            logger.info(f"[blob_verify] ok: checked_assets={report['checked_assets']}")
 
 
 async def cleanup_records():

@@ -15,3 +15,7 @@ export function getFinanceSummary() {
 export function getTimeseries(sourceId, params = {}) {
   return api.get(`/finance/timeseries/${sourceId}`, { params })
 }
+
+export function getSeries(params = {}) {
+  return api.get('/finance/series', { params })
+}

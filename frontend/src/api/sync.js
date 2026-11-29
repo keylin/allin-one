@@ -8,7 +8,7 @@ export { setupEbookSync } from './ebook'
 export { setupFilmSync } from './films'
 
 export function setupVideoSync(sourceType = 'sync.bilibili') {
-  return api.post('/video/sync/setup', null, { params: { source_type: sourceType } })
+  return api.post('/sync/setup', { source_type: sourceType })
 }
 
 export function triggerSync(sourceType, options = {}) {

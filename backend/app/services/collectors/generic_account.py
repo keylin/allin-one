@@ -93,14 +93,14 @@ class GenericAccountCollector(BaseCollector):
                 published_at = self._parse_time(entry[time_field], time_format)
 
             item = ContentItem(
-                kind=ContentKind.ARTICLE.value,
+                kind=ContentKind.POST.value,
                 source_id=source.id,
                 title=title[:500],
                 external_id=external_id,
                 url=entry.get(url_field),
                 author=entry.get(author_field) if author_field else None,
                 raw_data=entry,
-                status=ContentStatus.PENDING.value,
+                pipeline_status=ContentStatus.PENDING.value,
                 published_at=published_at,
             )
             try:

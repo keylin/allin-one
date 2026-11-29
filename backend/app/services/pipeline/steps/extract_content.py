@@ -51,10 +51,10 @@ def _handle_extract_content(context: dict) -> dict:
         if not content:
             raise ValueError(f"ContentItem not found: {content_id}")
 
-        # 如果已有 processed_content，跳过
-        if content.processed_content:
-            logger.info(f"[extract_content] content {content_id} already has processed_content, skipping")
-            return {"status": "skipped", "reason": "processed_content already exists"}
+        # 如果已有 body，跳过
+        if content.body:
+            logger.info(f"[extract_content] content {content_id} already has body, skipping")
+            return {"status": "skipped", "reason": "body already exists"}
 
         # 从 raw_data 提取
         raw_text = _extract_raw_text(content.raw_data)
@@ -62,7 +62,7 @@ def _handle_extract_content(context: dict) -> dict:
             logger.warning(f"[extract_content] no content found in raw_data for {content_id}")
             return {"status": "skipped", "reason": "no content in raw_data"}
 
-        content.processed_content = raw_text
+        content.body = raw_text
 
         # 在 session 内计算 source 字段，避免 session 关闭后访问 ORM 属性
         raw = content.raw_data or {}

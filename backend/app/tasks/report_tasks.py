@@ -45,7 +45,7 @@ async def generate_daily_report():
             source_groups[source_name].append({
                 "title": item.title,
                 "url": item.url,
-                "status": item.status,
+                "status": item.pipeline_status,
                 "has_analysis": bool(item.analysis_result),
             })
 
@@ -71,8 +71,11 @@ async def generate_daily_report():
     report_md = "\n".join(report_lines)
 
     # 如果配置了 LLM，生成 AI 摘要
-    llm_cfg = get_llm_config()
-    if llm_cfg.api_key:
+    try:
+        llm_cfg = get_llm_config()
+    except ValueError:
+        llm_cfg = None
+    if llm_cfg and llm_cfg.api_key:
         try:
             summary = await _generate_ai_summary(report_md, "daily")
             report_md += "\n---\n\n## AI 总结\n\n" + summary
@@ -130,8 +133,11 @@ async def generate_weekly_report():
     report_lines.append("")
     report_md = "\n".join(report_lines)
 
-    llm_cfg = get_llm_config()
-    if llm_cfg.api_key:
+    try:
+        llm_cfg = get_llm_config()
+    except ValueError:
+        llm_cfg = None
+    if llm_cfg and llm_cfg.api_key:
         try:
             summary = await _generate_ai_summary(report_md, "weekly")
             report_md += "\n---\n\n## AI 总结\n\n" + summary

@@ -30,11 +30,11 @@ const md = new MarkdownIt({ html: true, linkify: true, typographer: true })
 
 const availableTabs = computed(() => {
   const tabs = []
-  if (content.value?.processed_content || embeddableVideoUrl.value) {
+  if (content.value?.body || embeddableVideoUrl.value || landedVideoAsset.value) {
     tabs.push({ id: 'read', label: '阅读' })
   }
-  if (content.value?.processed_content) {
-    tabs.push({ id: 'processed_data', label: '处理数据' })
+  if (content.value?.body) {
+    tabs.push({ id: 'processed_data', label: '正文数据' })
   }
   if (content.value?.analysis_result) {
     tabs.push({ id: 'analysis_data', label: '分析数据' })
@@ -51,7 +51,7 @@ watch(() => props.contentId, async (newId) => {
     activeTab.value = 'read'
     // 智能选择默认 Tab
     if (content.value) {
-      if (content.value.processed_content || embeddableVideoUrl.value) activeTab.value = 'read'
+      if (content.value.body || embeddableVideoUrl.value || landedVideoAsset.value) activeTab.value = 'read'
       else if (content.value.analysis_result) activeTab.value = 'analysis_data'
       else if (content.value.raw_data) activeTab.value = 'raw_data'
       else activeTab.value = 'read'
@@ -74,30 +74,27 @@ async function loadContent() {
 }
 
 /**
- * 从 raw_data 或 media_items 提取可嵌入的视频 URL（Bilibili / YouTube）
+ * 从 content.url / raw_data / assets 提取可嵌入的视频 URL（Bilibili / YouTube）
  */
+const isEmbeddablePlatform = (url) =>
+  url && (url.includes('bilibili.com') || url.includes('youtube.com') || url.includes('youtu.be'))
+
 const embeddableVideoUrl = computed(() => {
   if (!content.value) return null
+  if (isEmbeddablePlatform(content.value.url)) return content.value.url
 
-  // 1. 从 raw_data 中提取
   try {
     const raw = typeof content.value.raw_data === 'string'
       ? JSON.parse(content.value.raw_data)
       : content.value.raw_data
-    if (raw?.url && (raw.url.includes('bilibili.com') || raw.url.includes('youtube.com') || raw.url.includes('youtu.be'))) {
-      return raw.url
-    }
+    const rawUrl = raw?.url || raw?.link
+    if (isEmbeddablePlatform(rawUrl)) return rawUrl
   } catch { /* ignore */ }
 
-  // 2. 从 media_items 中提取
-  const videoItem = content.value.media_items?.find(m =>
-    m.media_type === 'video' && m.original_url && (
-      m.original_url.includes('bilibili.com') ||
-      m.original_url.includes('youtube.com') ||
-      m.original_url.includes('youtu.be')
-    )
+  const videoAsset = content.value.assets?.find(a =>
+    (a.mime || '').startsWith('video/') && isEmbeddablePlatform(a.source_url)
   )
-  if (videoItem) return videoItem.original_url
+  if (videoAsset) return videoAsset.source_url
 
   return null
 })
@@ -138,16 +135,11 @@ function formatCount(n) {
   return String(n)
 }
 
-// 本地视频播放地址：从 media_items 中取已下载视频的路径
-const localVideoSrc = computed(() => {
-  if (!content.value) return ''
-  const videoItem = content.value.media_items?.find(m => m.media_type === 'video' && m.local_path)
-  if (videoItem) {
-    const filename = videoItem.local_path.split('/').pop()
-    return `/api/media/${content.value.id}/${filename}`
-  }
-  return `/api/video/${content.value.id}/stream`   // 流式端点只在 /video 与 /audio 下；/media/{id}/stream 不存在
+// 本地视频播放地址：从已落地的 video Asset 取 /api/assets/{id}
+const landedVideoAsset = computed(() => {
+  return content.value?.assets?.find(a => (a.mime || '').startsWith('video/') && a.state === 'landed' && a.url) || null
 })
+const localVideoSrc = computed(() => landedVideoAsset.value?.url || '')
 
 const renderedAnalysis = computed(() => {
   if (!content.value?.analysis_result) return ''
@@ -169,8 +161,8 @@ const renderedAnalysis = computed(() => {
 })
 
 const renderedContent = computed(() => {
-  if (!content.value?.processed_content) return ''
-  const text = content.value.processed_content
+  if (!content.value?.body) return ''
+  const text = content.value.body
   // HTML 内容 → DOMPurify 清理后直接渲染
   if (/<[a-z][\s\S]*>/i.test(text)) {
     return DOMPurify.sanitize(text, {
@@ -233,7 +225,7 @@ const hasDedupInfo = computed(() => {
   return content.value.duplicates && content.value.duplicates.length > 0
 })
 
-const isDuplicate = computed(() => !!content.value?.duplicate_of_id)
+const isDuplicate = computed(() => !!content.value?.duplicates?.some(d => d.is_original))
 
 const originalItem = computed(() => {
   if (!isDuplicate.value || !content.value?.duplicates) return null
@@ -399,17 +391,17 @@ defineExpose({ content })
           </div>
         </template>
 
-        <!-- Local video player (downloaded media) -->
-        <div v-else-if="content.media_items?.some(m => m.media_type === 'video')" class="bg-black rounded-xl overflow-hidden">
+        <!-- Local video player (landed video asset) -->
+        <div v-else-if="landedVideoAsset" class="bg-black rounded-xl overflow-hidden">
           <video
             :key="content.id"
             controls
             preload="metadata"
             class="w-full max-h-[60vh]"
-            :poster="`/api/media/${content.id}/thumbnail`"
+            :poster="content.cover_url || ''"
             @error="videoError = true"
           >
-            <source :src="localVideoSrc" type="video/mp4" />
+            <source :src="localVideoSrc" :type="landedVideoAsset.mime || 'video/mp4'" />
           </video>
           <div v-if="videoError" class="flex items-center justify-center py-8 text-slate-400 text-sm bg-slate-900">
             <svg class="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
@@ -425,7 +417,7 @@ defineExpose({ content })
 
       <!-- Tab Content: Processed Data -->
       <div v-if="activeTab === 'processed_data'" class="bg-slate-900 rounded-xl p-4 overflow-hidden">
-        <pre class="text-xs text-slate-200 font-mono whitespace-pre overflow-auto max-h-[70vh] custom-scrollbar">{{ content.processed_content }}</pre>
+        <pre class="text-xs text-slate-200 font-mono whitespace-pre overflow-auto max-h-[70vh] custom-scrollbar">{{ content.body }}</pre>
       </div>
 
       <!-- Tab Content: Analysis Data -->

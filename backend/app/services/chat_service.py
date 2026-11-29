@@ -33,8 +33,8 @@ def build_chat_context(item: ContentItem, source: SourceConfig | None) -> str:
                 context_parts.append(f"标签: {', '.join(parsed['tags']) if isinstance(parsed['tags'], list) else parsed['tags']}")
         else:
             context_parts.append(f"分析结果: {str(parsed)[:500]}")
-    if item.processed_content:
-        context_parts.append(f"正文内容:\n{item.processed_content[:2000]}")
+    if item.body:
+        context_parts.append(f"正文内容:\n{item.body[:2000]}")
     elif item.raw_data:
         raw = item.raw_data
         if isinstance(raw, dict):

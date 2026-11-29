@@ -491,7 +491,7 @@ onUnmounted(() => {
       </div>
 
       <!-- B1: 行为统计卡片 -->
-      <!-- 已打开 = 真正点开详情（opened_at）；已处理 = 含滚动/批量标记的已读（view_count） -->
+      <!-- 已打开 = 真正点开详情（opened 事件）；已处理 = 含滚动/批量标记的已读（item_states.status == read） -->
       <div class="grid grid-cols-2 gap-4" :class="interactionCount > 0 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'">
         <div
           class="bg-white rounded-xl border border-slate-200/60 p-4 shadow-sm hover:shadow-md hover:border-slate-300 transition-all duration-300 cursor-pointer"

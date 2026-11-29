@@ -14,6 +14,7 @@ cd "$(dirname "$0")/../../.."
 SCRIPT=scripts/verify/drift/schema_drift.py
 DOC=docs/system_design.md
 IMAGE="${IMAGE:-allin-one:home-server}"
+CONTAINER="${CONTAINER:-allin-one}"
 rc=0
 
 gen_doc() {
@@ -36,8 +37,8 @@ PY
     exit 0
 fi
 
-echo "== 1/2 模型 vs 真实库（线上容器）"
-docker exec -i allin-one python - check < "$SCRIPT" 2>/dev/null || rc=1
+echo "== 1/2 模型 vs 真实库（线上容器: $CONTAINER）"
+docker exec -i "$CONTAINER" python - check < "$SCRIPT" 2>/dev/null || rc=1
 
 echo "== 2/2 文档 vs 模型（工作区）"
 gen_doc > /tmp/allin-schema.md

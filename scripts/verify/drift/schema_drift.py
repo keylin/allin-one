@@ -17,22 +17,21 @@ import app.models  # noqa: F401  注册全部模型
 from app.core.database import Base
 
 # 没被 app.models.__init__ 导入、但属于本应用的模型模块也要注册进来
-for _mod in ("film", "ebook", "finance", "pipeline", "credential", "sync_progress",
+for _mod in ("pipeline", "credential", "sync_progress",
              "system_setting", "prompt_template", "content"):
     __import__(f"app.models.{_mod}")
 
 TABLE_NOTES = {
     "source_configs": "数据源配置。只描述「从哪来」；某种源类型能做什么由源类型注册表 `app/models/source_types.py` 决定。",
-    "content_items": "内容项。信息流条目与资料库条目共用此表，领域身份看 `kind`（ContentKind）。",
+    "captures": "采集原件。关于我的数据（同步、推送、导出）的原始载荷索引，本体按 sha256 存于 `data/blobs/`。",
+    "content_items": "东西。信息流与资料库共用此表，只管「它是什么」，领域策略由 `app/models/kinds.py` 决定。",
+    "assets": "资源。从属于东西的文件载体，状态 `referenced -> landed`；小于 5MB 存 `data`（bytea），否则存 `data/blobs/`。",
+    "item_states": "状态。每东西至多一行：表态字段由 `item_events` 投影生成，观测字段直接记录最新值。",
+    "item_events": "事件。发生在东西上的事，只追加，唯一真相；修改与撤销走 `amend` / `retract`。",
+    "item_links": "关系。东西之间的有向关联（首批 `derived_from` / `duplicate_of`）。",
+    "data_points": "时序点。没有主语的时间序列（金融指标、健康、环境等），序列登记于 `app/models/series_registry.py`。",
     "collection_records": "采集型数据源的运行记录，同时是智能调度算法的输入。",
-    "media_items": "内容关联的媒体项（一对多）。",
     "sync_task_progress": "同步的运行记录与进度通道：内置同步（手动 / 自动）与外部推送都写，`options_json._trigger` 区分。",
-    "watch_records": "影视库：用户对一部影片的标记（与影片 1:1）。`my_rating` / `watched_at` 是最近一次观看记录的缓存。",
-    "watch_logs": "影视库：一部影片的多次观看记录（日期 + 精度 / 评分 / 感想）。",
-    "reading_progress": "电子书阅读进度（与书 1:1）。",
-    "book_annotations": "电子书标注。",
-    "book_bookmarks": "电子书书签。",
-    "finance_data_points": "金融时序数据点。AkShare 采集器直接写这里，不产出 ContentItem。",
     "pipeline_templates": "流水线模板：显式定义全部步骤。",
     "pipeline_executions": "流水线执行记录。",
     "pipeline_steps": "流水线步骤执行记录。",

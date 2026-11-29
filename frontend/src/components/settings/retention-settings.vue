@@ -100,7 +100,9 @@ async function handlePreviewCleanup() {
   try {
     const res = await previewCleanup()
     if (res.code === 0) {
-      const msg = `预计删除：\n• 内容项: ${res.data.content_items} 条\n• 采集记录: ${res.data.collection_records} 条\n• 执行记录: ${res.data.executions} 条`
+      const delCount = res.data.content_to_delete ?? res.data.content_items ?? 0
+      const compCount = res.data.content_to_compress ?? 0
+      const msg = `预计影响：\n• 删除无事件过期内容: ${delCount} 条\n• 压缩已读过期内容（保留标题与时间线）: ${compCount} 条\n• 采集记录: ${res.data.collection_records} 条\n• 执行记录: ${res.data.executions} 条`
       alert(msg)
     } else {
       toast.error(res.message || '预览失败')

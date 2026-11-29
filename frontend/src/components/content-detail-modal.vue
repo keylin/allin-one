@@ -198,18 +198,30 @@ const renderedAnalysis = computed(() => {
   return md.render(String(analysis))
 })
 
-// 渲染处理内容为 Markdown（如果内容看起来像 Markdown）
+// 渲染正文内容为 HTML / Markdown
 const renderedContent = computed(() => {
-  if (!content.value?.processed_content) return ''
+  if (!content.value?.body) return ''
 
-  const text = content.value.processed_content
+  const text = content.value.body
+  if (/<[a-z][\s\S]*>/i.test(text)) {
+    return DOMPurify.sanitize(text, {
+      ALLOWED_TAGS: [
+        'p', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+        'a', 'img', 'ul', 'ol', 'li', 'blockquote', 'pre', 'code',
+        'em', 'strong', 'b', 'i', 'u', 's', 'del', 'sub', 'sup', 'hr',
+        'table', 'thead', 'tbody', 'tr', 'td', 'th', 'caption',
+        'figure', 'figcaption', 'div', 'span',
+      ],
+      ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'width', 'height', 'target', 'rel', 'class', 'referrerpolicy'],
+      ADD_ATTR: ['target', 'referrerpolicy'],
+      FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'select'],
+    })
+  }
 
-  // 检查是否包含 Markdown 语法
   if (text.includes('##') || text.includes('**') || text.includes('[](')) {
     return md.render(text)
   }
 
-  // 否则按纯文本处理，保留换行
   return `<pre class="whitespace-pre-wrap">${text}</pre>`
 })
 
@@ -257,18 +269,18 @@ const renderedRawContent = computed(() => {
 // raw_data 中是否有可渲染的原文（用于控制显示逻辑）
 const hasRawContent = computed(() => renderedRawContent.value.length > 0)
 
-// 音频媒体项
+// 音频 Asset
 const audioMedia = computed(() => {
-  return content.value?.media_items?.find(m => m.media_type === 'audio' && m.original_url)
+  return content.value?.assets?.find(a => (a.mime || '').startsWith('audio/') && a.url)
 })
 
-// 音频播放地址：已下载用本地 stream API，否则用远程 URL
-const audioPlayUrl = computed(() => {
-  if (!audioMedia.value) return ''
-  if (audioMedia.value.status === 'downloaded') {
-    return `/api/audio/${content.value.id}/stream`
-  }
-  return audioMedia.value.original_url
+const audioPlayUrl = computed(() => audioMedia.value?.url || '')
+
+const savedPlaybackPos = computed(() => {
+  const pos = content.value?.state?.extra?.position
+  if (typeof pos === 'number') return pos
+  if (pos && typeof pos === 'object' && typeof pos.seconds === 'number') return pos.seconds
+  return 0
 })
 
 // 解析 raw_data 中的播客元数据
@@ -285,9 +297,9 @@ const parsedRawData = computed(() => {
 const podcastMeta = computed(() => parsedRawData.value?.podcast_meta || null)
 const itunesMeta = computed(() => parsedRawData.value?.itunes || null)
 
-// 已下载的视频 MediaItem
+// 已落地的视频 Asset
 const downloadedVideo = computed(() => {
-  return content.value?.media_items?.find(m => m.media_type === 'video' && m.status === 'downloaded')
+  return content.value?.assets?.find(a => (a.mime || '').startsWith('video/') && a.state === 'landed' && a.url)
 })
 
 // 本地播放失败时回退到嵌入播放
@@ -302,20 +314,18 @@ function onVideoPlayerError() {
   toastWarning(message, { duration: 4000 })
 }
 
-// 任意视频 MediaItem（用于状态提示）
+// 任意视频 Asset（用于状态提示）
 const anyVideoMedia = computed(() => {
-  return content.value?.media_items?.find(m => m.media_type === 'video')
+  return content.value?.assets?.find(a => (a.mime || '').startsWith('video/'))
 })
 
-// 从 content.url / raw_data / media_items 提取可嵌入的视频 URL（Bilibili / YouTube）
+// 从 content.url / raw_data / assets 提取可嵌入的视频 URL（Bilibili / YouTube）
 const isEmbeddablePlatform = (url) =>
   url && (url.includes('bilibili.com') || url.includes('youtube.com') || url.includes('youtu.be'))
 
 const embeddableVideoUrl = computed(() => {
   if (!content.value) return null
-  // 1. content.url — RSS 采集的内容 URL 最可靠
   if (isEmbeddablePlatform(content.value.url)) return content.value.url
-  // 2. raw_data.link / raw_data.url（RSS feedparser 用 link）
   try {
     const raw = typeof content.value.raw_data === 'string'
       ? JSON.parse(content.value.raw_data)
@@ -323,11 +333,10 @@ const embeddableVideoUrl = computed(() => {
     const rawUrl = raw?.url || raw?.link
     if (isEmbeddablePlatform(rawUrl)) return rawUrl
   } catch { /* ignore */ }
-  // 3. media_items[].original_url
-  const videoItem = content.value.media_items?.find(m =>
-    m.media_type === 'video' && isEmbeddablePlatform(m.original_url)
+  const videoAsset = content.value.assets?.find(a =>
+    (a.mime || '').startsWith('video/') && isEmbeddablePlatform(a.source_url)
   )
-  if (videoItem) return videoItem.original_url
+  if (videoAsset) return videoAsset.source_url
   return null
 })
 
@@ -337,25 +346,24 @@ const contentViewMode = ref('best') // 'best' | 'processed' | 'raw'
 const displayedBodyHtml = computed(() => {
   const mode = contentViewMode.value
   if (mode === 'raw' && hasRawContent.value) return renderedRawContent.value
-  if (mode === 'processed' && content.value?.processed_content) return renderedContent.value
-  // 'best' 模式：优先 processed，否则 raw
-  if (content.value?.processed_content) return renderedContent.value
+  if (mode === 'processed' && content.value?.body) return renderedContent.value
+  if (content.value?.body) return renderedContent.value
   if (hasRawContent.value) return renderedRawContent.value
   return ''
 })
 
 const hasBothVersions = computed(() => {
-  return !!content.value?.processed_content && hasRawContent.value
+  return !!content.value?.body && hasRawContent.value
 })
 
 const currentViewLabel = computed(() => {
   if (contentViewMode.value === 'raw') return '原文'
   if (contentViewMode.value === 'processed') return '处理版'
-  return content.value?.processed_content ? '处理版' : '原文'
+  return content.value?.body ? '处理版' : '原文'
 })
 
 function toggleContentView() {
-  if (contentViewMode.value === 'raw' || (contentViewMode.value === 'best' && !content.value?.processed_content)) {
+  if (contentViewMode.value === 'raw' || (contentViewMode.value === 'best' && !content.value?.body)) {
     contentViewMode.value = 'processed'
   } else {
     contentViewMode.value = 'raw'
@@ -436,14 +444,16 @@ function formatTime(t) {
             :class="transitioning ? 'opacity-0' : 'opacity-100'"
           >
 
-            <!-- 视频：已下载 → 本地播放（失败则回退嵌入） -->
+            <!-- 视频：已落地 → 本地播放（失败则回退嵌入） -->
             <VideoPlayer
               v-if="downloadedVideo && !videoPlayerFailed"
               ref="videoPlayerRef"
               :key="'vp-' + content.id"
               :content-id="content.id"
+              :video-url="downloadedVideo.url"
+              :poster-url="content.cover_url || ''"
               :title="content.title || '视频播放'"
-              :saved-position="downloadedVideo.playback_position || 0"
+              :saved-position="savedPlaybackPos"
               @error="onVideoPlayerError"
             />
             <!-- 视频：可嵌入 → iframe 播放 -->
@@ -453,7 +463,7 @@ function formatTime(t) {
               :video-url="embeddableVideoUrl"
               :title="content.title || '视频播放'"
             />
-            <!-- 视频：未下载且无嵌入源 → 状态提示 -->
+            <!-- 视频：未落地且无嵌入源 → 状态提示 -->
             <div
               v-else-if="anyVideoMedia"
               class="bg-slate-100 rounded-xl p-6 flex items-center justify-center"
@@ -463,7 +473,7 @@ function formatTime(t) {
                 <svg class="w-10 h-10 mx-auto mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
                   <path stroke-linecap="round" stroke-linejoin="round" d="m15.75 10.5 4.72-4.72a.75.75 0 0 1 1.28.53v11.38a.75.75 0 0 1-1.28.53l-4.72-4.72M4.5 18.75h9a2.25 2.25 0 0 0 2.25-2.25v-9a2.25 2.25 0 0 0-2.25-2.25h-9A2.25 2.25 0 0 0 2.25 7.5v9a2.25 2.25 0 0 0 2.25 2.25Z" />
                 </svg>
-                <p class="text-sm font-medium">{{ anyVideoMedia.status === 'failed' ? '视频下载失败' : '视频下载中...' }}</p>
+                <p class="text-sm font-medium">{{ anyVideoMedia.meta?.error ? '视频下载失败' : '视频待落地...' }}</p>
               </div>
             </div>
 
@@ -473,11 +483,11 @@ function formatTime(t) {
               :key="'ap-' + content.id"
               :audio-url="audioPlayUrl"
               :title="content.title"
-              :artwork-url="podcastMeta?.artwork_url || itunesMeta?.image || ''"
+              :artwork-url="content.cover_url || podcastMeta?.artwork_url || itunesMeta?.image || ''"
               :duration="itunesMeta?.duration || ''"
               :episode="itunesMeta?.episode || ''"
               :content-id="content.id"
-              :playback-position="content.media_items?.find(m => m.media_type === 'audio')?.playback_position || 0"
+              :playback-position="savedPlaybackPos"
             />
 
             <!-- AI 分析结果 -->

@@ -94,7 +94,7 @@ async def manual_pipeline(
         if not execution:
             return error_response(400, "无法创建 Pipeline，请检查模板配置")
 
-        content.status = ContentStatus.PROCESSING.value
+        content.pipeline_status = ContentStatus.PROCESSING.value
         db.commit()
 
         await orchestrator.async_start_execution(execution.id)

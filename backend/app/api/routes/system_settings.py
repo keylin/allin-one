@@ -185,23 +185,26 @@ def preview_cleanup(db: Session = Depends(get_db)):
 
     now = utcnow()
 
-    # ---- 预览内容清理 ----
+    # ---- 预览内容分层清理（删除无事件条目 vs 压缩有事件条目，D34） ----
     default_retention = get_setting("default_retention_days", 30)
-    content_count = 0
+    content_delete_count = 0
+    content_compress_count = 0
 
     if default_retention > 0:
         sources = db.query(SourceConfig).all()
-
-        from app.services.content_retention import expired_content_query, is_auto_cleanup_eligible
+        from app.services.content_retention import classify_expired_items
 
         for source in sources:
-            if not is_auto_cleanup_eligible(source):
-                continue
-
-            retention = source.retention_days if source.retention_days and source.retention_days > 0 else default_retention
+            retention = (
+                source.retention_days
+                if source.retention_days and source.retention_days > 0
+                else default_retention
+            )
             cutoff = now - timedelta(days=retention)
-
-            content_count += expired_content_query(db, source, cutoff).count()
+            to_del, to_comp = classify_expired_items(db, cutoff, source_id=source.id)
+            content_delete_count += len(to_del)
+            content_compress_count += len(to_comp)
+    content_count = content_delete_count + content_compress_count
 
     # ---- 预览执行记录清理 ----
     exec_retention_days = get_setting("execution_retention_days", 30)
@@ -259,6 +262,8 @@ def preview_cleanup(db: Session = Depends(get_db)):
         "code": 0,
         "data": {
             "content_items": content_count,
+            "content_to_delete": content_delete_count,
+            "content_to_compress": content_compress_count,
             "executions": exec_count,
             "collection_records": coll_count,
         },

@@ -22,7 +22,7 @@ const ACTIVE_LS_KEY = 'content.active_filter'
 export function emptyConditions() {
   return {
     source_ids: [],
-    media_type: '',   // '' | video | audio | ebook
+    media_type: '',   // '' | video | audio
     status: '',
     unread: null,     // null 不限 / true 未读 / false 已读
     favorited: null,
@@ -52,8 +52,6 @@ function seedFilters() {
       conditions: { media_type: 'video' } }),
     makeFilter({ id: 'audio', name: '音频', pinned: false, order: 91, builtin: true,
       conditions: { media_type: 'audio' } }),
-    makeFilter({ id: 'ebook', name: '电子书', pinned: false, order: 92, builtin: true,
-      conditions: { media_type: 'ebook' } }),
   ]
 }
 
@@ -98,8 +96,7 @@ export const useContentFilterStore = defineStore('contentFilter', () => {
     if (ids.length) p.source_id = ids.join(',')
     if (c.media_type === 'video') p.has_video = true
     if (c.media_type === 'audio') p.has_audio = true
-    if (c.media_type === 'ebook') p.has_ebook = true
-    if (c.status) p.status = c.status
+    if (c.status) p.pipeline_status = c.status
     if (c.unread === true) p.is_unread = true
     if (c.unread === false) p.is_unread = false
     if (c.favorited === true) p.is_favorited = true

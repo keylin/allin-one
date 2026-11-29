@@ -157,7 +157,7 @@ def _handle_enrich_content(context: dict) -> dict:
             with SessionLocal() as db:
                 content = db.get(ContentItem, context["content_id"])
                 if content and original_html:
-                    content.processed_content = original_html
+                    content.body = original_html
                     db.commit()
             return {
                 "status": "fallback_to_original",
@@ -171,7 +171,7 @@ def _handle_enrich_content(context: dict) -> dict:
         with SessionLocal() as db:
             content = db.get(ContentItem, context["content_id"])
             if content:
-                content.processed_content = enriched_md
+                content.body = enriched_md
                 db.commit()
 
         return {
@@ -188,7 +188,7 @@ def _handle_enrich_content(context: dict) -> dict:
         with SessionLocal() as db:
             content = db.get(ContentItem, context["content_id"])
             if content:
-                content.processed_content = original_html
+                content.body = original_html
                 db.commit()
         return {
             "status": "fallback_to_original",

@@ -146,43 +146,47 @@ prompt_templates、system_settings：独立表
 
 <!-- BEGIN GENERATED: schema -->
 
-#### book_annotations
+#### assets
 
-电子书标注。
+资源。从属于东西的文件载体，状态 `referenced -> landed`；小于 5MB 存 `data`（bytea），否则存 `data/blobs/`。
 
 | 列 | 类型 | 可空 | 默认 | 约束 |
 |---|---|---|---|---|
 | `id` | VARCHAR | 否 | （ORM 端） | PK |
 | `content_id` | VARCHAR | 否 |  | FK → content_items.id（ON DELETE CASCADE） |
-| `external_id` | VARCHAR | 是 |  |  |
-| `cfi_range` | TEXT | 是 |  |  |
-| `section_index` | INTEGER | 是 |  |  |
-| `location` | VARCHAR | 是 |  |  |
-| `type` | VARCHAR | 是 | `highlight`（ORM 端） |  |
-| `color` | VARCHAR | 是 | `yellow`（ORM 端） |  |
-| `selected_text` | TEXT | 是 |  |  |
-| `note` | TEXT | 是 |  |  |
+| `role` | VARCHAR | 否 |  |  |
+| `source_url` | VARCHAR | 是 |  |  |
+| `filename` | VARCHAR | 是 |  |  |
+| `mime` | VARCHAR | 是 |  |  |
+| `size` | BIGINT | 是 |  |  |
+| `state` | VARCHAR | 否 | `referenced`（库级） |  |
+| `sha256` | VARCHAR(64) | 是 |  |  |
+| `data` | BLOB | 是 |  |  |
+| `path` | VARCHAR | 是 |  |  |
+| `meta` | JSONB | 是 |  |  |
 | `created_at` | DATETIME | 是 | （ORM 端） |  |
 | `updated_at` | DATETIME | 是 | （ORM 端） |  |
 
-- 索引 `ix_annotation_content`: (content_id)
-- 索引 `ix_annotation_external_id`: (external_id)
-- 唯一索引 `uq_annotation_content_external`: (content_id, external_id) WHERE external_id IS NOT NULL
+- 索引 `ix_assets_content_id`: (content_id)
+- 索引 `ix_assets_content_role`: (content_id, role)
+- 索引 `ix_assets_sha256`: (sha256)
+- 索引 `ix_assets_state`: (state)
 
-#### book_bookmarks
+#### captures
 
-电子书书签。
+采集原件。关于我的数据（同步、推送、导出）的原始载荷索引，本体按 sha256 存于 `data/blobs/`。
 
 | 列 | 类型 | 可空 | 默认 | 约束 |
 |---|---|---|---|---|
 | `id` | VARCHAR | 否 | （ORM 端） | PK |
-| `content_id` | VARCHAR | 否 |  | FK → content_items.id（ON DELETE CASCADE） |
-| `cfi` | TEXT | 否 |  |  |
-| `title` | VARCHAR | 是 |  |  |
-| `section_title` | VARCHAR | 是 |  |  |
-| `created_at` | DATETIME | 是 | （ORM 端） |  |
+| `source_id` | VARCHAR | 是 |  | FK → source_configs.id（ON DELETE SET NULL） |
+| `captured_at` | DATETIME | 否 | （ORM 端） |  |
+| `sha256` | VARCHAR(64) | 否 |  |  |
+| `mime` | VARCHAR | 否 | `application/json`（ORM 端） |  |
+| `size` | BIGINT | 否 |  |  |
 
-- 索引 `ix_bookmark_content`: (content_id)
+- 索引 `ix_captures_sha256`: (sha256)
+- 索引 `ix_captures_source_captured`: (source_id, captured_at)
 
 #### collection_records
 
@@ -205,99 +209,128 @@ prompt_templates、system_settings：独立表
 
 #### content_items
 
-内容项。信息流条目与资料库条目共用此表，领域身份看 `kind`（ContentKind）。
+东西。信息流与资料库共用此表，只管「它是什么」，领域策略由 `app/models/kinds.py` 决定。
 
 | 列 | 类型 | 可空 | 默认 | 约束 |
 |---|---|---|---|---|
 | `id` | VARCHAR | 否 | （ORM 端） | PK |
 | `source_id` | VARCHAR | 是 |  | FK → source_configs.id（ON DELETE SET NULL） |
+| `capture_id` | VARCHAR | 是 |  | FK → captures.id（ON DELETE SET NULL） |
+| `kind` | VARCHAR | 否 | `post`（库级） |  |
 | `title` | VARCHAR | 否 |  |  |
 | `external_id` | VARCHAR | 否 |  |  |
-| `kind` | VARCHAR | 否 | `article`（库级） |  |
 | `url` | VARCHAR | 是 |  |  |
 | `author` | VARCHAR | 是 |  |  |
 | `raw_data` | JSONB | 是 |  |  |
-| `processed_content` | TEXT | 是 |  |  |
+| `body` | TEXT | 是 |  |  |
 | `analysis_result` | JSONB | 是 |  |  |
-| `status` | VARCHAR | 是 | `pending`（ORM 端） |  |
+| `pipeline_status` | VARCHAR | 否 | `pending`（库级） |  |
 | `published_at` | DATETIME | 是 |  |  |
 | `collected_at` | DATETIME | 是 | （ORM 端） |  |
-| `is_favorited` | BOOLEAN | 是 | `False`（ORM 端） |  |
-| `favorited_at` | DATETIME | 是 |  |  |
-| `user_note` | TEXT | 是 |  |  |
-| `chat_history` | JSONB | 是 |  |  |
-| `view_count` | INTEGER | 是 | `0`（ORM 端） |  |
-| `last_viewed_at` | DATETIME | 是 |  |  |
-| `opened_at` | DATETIME | 是 |  |  |
 | `title_hash` | BIGINT | 是 |  |  |
-| `duplicate_of_id` | VARCHAR | 是 |  | FK → content_items.id（ON DELETE SET NULL） |
 | `created_at` | DATETIME | 是 | （ORM 端） |  |
 | `updated_at` | DATETIME | 是 | （ORM 端） |  |
 
 - 唯一约束 `uq_source_external`: (source_id, external_id)
-- 索引 `ix_content_analysis_gin`: (analysis_result)
+- 索引 `ix_content_body_trgm`: (body)
+- 索引 `ix_content_capture_id`: (capture_id)
 - 索引 `ix_content_collected_at`: (collected_at)
-- 索引 `ix_content_duplicate_of`: (duplicate_of_id)
-- 索引 `ix_content_is_favorited`: (is_favorited)
-- 索引 `ix_content_items_opened_at`: (opened_at)
 - 索引 `ix_content_kind`: (kind)
+- 索引 `ix_content_pipeline_status`: (pipeline_status)
+- 索引 `ix_content_published_at`: (published_at)
 - 索引 `ix_content_source_id`: (source_id)
-- 索引 `ix_content_source_status_collected`: (source_id, status, collected_at)
-- 索引 `ix_content_status`: (status)
+- 索引 `ix_content_source_status_collected`: (source_id, pipeline_status, collected_at)
 - 索引 `ix_content_title_hash`: (title_hash)
+- 索引 `ix_content_title_trgm`: (title)
 - 索引 `ix_content_url`: (url)
 - 唯一索引 `uq_content_film_external`: (external_id) WHERE kind = 'film'
 
-#### finance_data_points
+#### data_points
 
-金融时序数据点。AkShare 采集器直接写这里，不产出 ContentItem。
+时序点。没有主语的时间序列（金融指标、健康、环境等），序列登记于 `app/models/series_registry.py`。
 
 | 列 | 类型 | 可空 | 默认 | 约束 |
 |---|---|---|---|---|
 | `id` | VARCHAR | 否 | （ORM 端） | PK |
-| `source_id` | VARCHAR | 否 |  | FK → source_configs.id（ON DELETE CASCADE） |
-| `category` | VARCHAR | 否 | `unknown`（ORM 端） |  |
-| `date_key` | VARCHAR | 否 |  |  |
-| `published_at` | DATETIME | 是 |  |  |
+| `series` | VARCHAR | 否 |  |  |
+| `source_id` | VARCHAR | 是 |  | FK → source_configs.id（ON DELETE CASCADE） |
+| `ts` | DATETIME | 否 |  |  |
 | `value` | FLOAT | 是 |  |  |
-| `open` | FLOAT | 是 |  |  |
-| `high` | FLOAT | 是 |  |  |
-| `low` | FLOAT | 是 |  |  |
-| `close` | FLOAT | 是 |  |  |
-| `volume` | FLOAT | 是 |  |  |
-| `unit_nav` | FLOAT | 是 |  |  |
-| `cumulative_nav` | FLOAT | 是 |  |  |
-| `alert_json` | JSONB | 是 |  |  |
-| `analysis_result` | JSONB | 是 |  |  |
-| `collected_at` | DATETIME | 是 | （ORM 端） |  |
+| `meta` | JSONB | 是 |  |  |
 | `created_at` | DATETIME | 是 | （ORM 端） |  |
 
-- 唯一约束 `uq_finance_source_date`: (source_id, date_key)
-- 索引 `ix_finance_source_date`: (source_id, date_key)
+- 唯一约束 `uq_data_points_series_ts`: (series, ts)
+- 索引 `ix_data_points_source_ts`: (source_id, ts)
+- 索引 `ix_data_points_ts`: (ts)
 
-#### media_items
+#### item_events
 
-内容关联的媒体项（一对多）。
+事件。发生在东西上的事，只追加，唯一真相；修改与撤销走 `amend` / `retract`。
 
 | 列 | 类型 | 可空 | 默认 | 约束 |
 |---|---|---|---|---|
 | `id` | VARCHAR | 否 | （ORM 端） | PK |
 | `content_id` | VARCHAR | 否 |  | FK → content_items.id（ON DELETE CASCADE） |
-| `media_type` | VARCHAR | 否 |  |  |
-| `original_url` | VARCHAR | 否 |  |  |
-| `local_path` | VARCHAR | 是 |  |  |
-| `filename` | VARCHAR | 是 |  |  |
-| `status` | VARCHAR | 是 | `pending`（ORM 端） |  |
-| `metadata_json` | JSONB | 是 |  |  |
-| `playback_position` | INTEGER | 是 | `0`（ORM 端） |  |
-| `last_played_at` | DATETIME | 是 |  |  |
-| `is_favorited` | BOOLEAN | 否 | `false`（库级） |  |
-| `favorited_at` | DATETIME | 是 |  |  |
-| `created_at` | DATETIME | 是 | （ORM 端） |  |
+| `type` | VARCHAR | 否 |  |  |
+| `at` | DATETIME | 是 |  |  |
+| `precision` | VARCHAR | 是 |  |  |
+| `text` | TEXT | 是 |  |  |
+| `note` | TEXT | 是 |  |  |
+| `location` | VARCHAR | 是 |  |  |
+| `external_id` | VARCHAR | 是 |  |  |
+| `origin` | VARCHAR | 否 |  |  |
+| `capture_id` | VARCHAR | 是 |  | FK → captures.id（ON DELETE SET NULL） |
+| `target_id` | VARCHAR | 是 |  | FK → item_events.id（ON DELETE CASCADE） |
+| `meta` | JSONB | 是 |  |  |
+| `created_at` | DATETIME | 否 | （ORM 端） |  |
 
-- 索引 `ix_media_item_content_id`: (content_id)
-- 索引 `ix_media_media_type`: (media_type)
-- 索引 `ix_media_status`: (status)
+- 索引 `ix_item_events_at`: (at)
+- 索引 `ix_item_events_capture_id`: (capture_id)
+- 索引 `ix_item_events_content_created`: (content_id, created_at)
+- 索引 `ix_item_events_content_type`: (content_id, type)
+- 索引 `ix_item_events_created_at`: (created_at)
+- 索引 `ix_item_events_note_trgm`: (note)
+- 索引 `ix_item_events_target_id`: (target_id)
+- 索引 `ix_item_events_text_trgm`: (text)
+- 唯一索引 `uq_item_events_sync_ext`: (content_id, origin, external_id) WHERE external_id IS NOT NULL
+
+#### item_links
+
+关系。东西之间的有向关联（首批 `derived_from` / `duplicate_of`）。
+
+| 列 | 类型 | 可空 | 默认 | 约束 |
+|---|---|---|---|---|
+| `from_id` | VARCHAR | 否 |  | PK；FK → content_items.id（ON DELETE CASCADE） |
+| `to_id` | VARCHAR | 否 |  | PK；FK → content_items.id（ON DELETE CASCADE） |
+| `rel` | VARCHAR | 否 |  | PK |
+| `origin` | VARCHAR | 否 | `system`（ORM 端） |  |
+| `created_at` | DATETIME | 否 | （ORM 端） |  |
+| `meta` | JSONB | 是 |  |  |
+
+- 索引 `ix_item_links_from_rel`: (from_id, rel)
+- 索引 `ix_item_links_to_rel`: (to_id, rel)
+
+#### item_states
+
+状态。每东西至多一行：表态字段由 `item_events` 投影生成，观测字段直接记录最新值。
+
+| 列 | 类型 | 可空 | 默认 | 约束 |
+|---|---|---|---|---|
+| `content_id` | VARCHAR | 否 |  | PK；FK → content_items.id（ON DELETE CASCADE） |
+| `status` | VARCHAR | 是 |  |  |
+| `rating` | SMALLINT | 是 |  |  |
+| `favorited_at` | DATETIME | 是 |  |  |
+| `lead_at` | DATETIME | 是 |  |  |
+| `note` | TEXT | 是 |  |  |
+| `tags` | ARRAY | 否 | `{}`（库级） |  |
+| `marked_at` | DATETIME | 是 |  |  |
+| `progress` | FLOAT | 是 |  |  |
+| `extra` | JSONB | 是 |  |  |
+| `updated_at` | DATETIME | 是 | （ORM 端） |  |
+
+- 索引 `ix_item_states_favorited_at`: (favorited_at)
+- 索引 `ix_item_states_lead_at`: (lead_at)
+- 索引 `ix_item_states_status`: (status)
 
 #### pipeline_executions
 
@@ -400,23 +433,6 @@ prompt_templates、system_settings：独立表
 | `created_at` | DATETIME | 是 | （ORM 端） |  |
 | `updated_at` | DATETIME | 是 | （ORM 端） |  |
 
-#### reading_progress
-
-电子书阅读进度（与书 1:1）。
-
-| 列 | 类型 | 可空 | 默认 | 约束 |
-|---|---|---|---|---|
-| `id` | VARCHAR | 否 | （ORM 端） | PK |
-| `content_id` | VARCHAR | 否 |  | FK → content_items.id（ON DELETE CASCADE） |
-| `cfi` | TEXT | 是 |  |  |
-| `progress` | FLOAT | 是 | `0`（ORM 端） |  |
-| `section_index` | INTEGER | 是 | `0`（ORM 端） |  |
-| `section_title` | VARCHAR | 是 |  |  |
-| `updated_at` | DATETIME | 是 | （ORM 端） |  |
-| `created_at` | DATETIME | 是 | （ORM 端） |  |
-
-- 唯一索引 `uq_reading_progress_content`: (content_id)
-
 #### source_configs
 
 数据源配置。只描述「从哪来」；某种源类型能做什么由源类型注册表 `app/models/source_types.py` 决定。
@@ -485,43 +501,6 @@ prompt_templates、system_settings：独立表
 | `value` | TEXT | 是 |  |  |
 | `description` | TEXT | 是 |  |  |
 | `updated_at` | DATETIME | 是 | （ORM 端） |  |
-
-#### watch_logs
-
-影视库：一部影片的多次观看记录（日期 + 精度 / 评分 / 感想）。
-
-| 列 | 类型 | 可空 | 默认 | 约束 |
-|---|---|---|---|---|
-| `id` | VARCHAR | 否 | （ORM 端） | PK |
-| `record_id` | VARCHAR | 否 |  | FK → watch_records.id（ON DELETE CASCADE） |
-| `watched_at` | DATE | 是 |  |  |
-| `watched_precision` | VARCHAR | 是 |  |  |
-| `my_rating` | SMALLINT | 是 |  |  |
-| `note` | TEXT | 是 |  |  |
-| `created_at` | DATETIME | 是 | （ORM 端） |  |
-| `updated_at` | DATETIME | 是 | （ORM 端） |  |
-
-- 索引 `ix_watch_logs_record`: (record_id)
-
-#### watch_records
-
-影视库：用户对一部影片的标记（与影片 1:1）。`my_rating` / `watched_at` 是最近一次观看记录的缓存。
-
-| 列 | 类型 | 可空 | 默认 | 约束 |
-|---|---|---|---|---|
-| `id` | VARCHAR | 否 | （ORM 端） | PK |
-| `content_id` | VARCHAR | 否 |  | FK → content_items.id（ON DELETE CASCADE） |
-| `status` | VARCHAR | 否 | `unmarked`（ORM 端） |  |
-| `my_rating` | SMALLINT | 是 |  |  |
-| `watched_at` | DATE | 是 |  |  |
-| `watched_precision` | VARCHAR | 是 |  |  |
-| `tags` | ARRAY | 否 | （ORM 端） |  |
-| `status_source` | VARCHAR | 否 | `manual`（ORM 端） |  |
-| `created_at` | DATETIME | 是 | （ORM 端） |  |
-| `updated_at` | DATETIME | 是 | （ORM 端） |  |
-
-- 索引 `ix_watch_records_status`: (status)
-- 唯一索引 `uq_watch_records_content`: (content_id)
 
 <!-- END GENERATED: schema -->
 

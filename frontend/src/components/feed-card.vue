@@ -41,14 +41,13 @@ const relTime = computed(() => {
 
 const summaryText = computed(() => props.item.summary_text || '')
 const tags = computed(() => props.item.tags?.slice(0, 2) || [])
-// 从 content_type（后端派生）或 media_items 推断媒体类型
+// 从 content_type（后端派生）或 assets 推断媒体类型
 const derivedMediaType = computed(() => {
   if (props.item.content_type) return props.item.content_type
-  const items = props.item.media_items || []
-  if (items.some(m => m.media_type === 'ebook')) return 'ebook'
-  if (items.some(m => m.media_type === 'video')) return 'video'
-  if (items.some(m => m.media_type === 'audio')) return 'audio'
-  if (items.some(m => m.media_type === 'image')) return 'image'
+  const assets = props.item.assets || []
+  if (assets.some(a => (a.mime || '').startsWith('video/'))) return 'video'
+  if (assets.some(a => (a.mime || '').startsWith('audio/'))) return 'audio'
+  if (assets.some(a => (a.mime || '').startsWith('image/'))) return 'image'
   return 'text'
 })
 const mediaIcon = computed(() => mediaIcons[derivedMediaType.value] || mediaIcons.text)
@@ -68,11 +67,11 @@ const audioDuration = computed(() => {
   return props.item.audio_duration || ''
 })
 
-const showThumbnail = computed(() => !props.compact && props.item.has_thumbnail)
-const thumbnailUrl = computed(() => showThumbnail.value ? `/api/media/${props.item.id}/thumbnail` : null)
+const thumbnailUrl = computed(() => (!props.compact && props.item.cover_url) ? props.item.cover_url : null)
+const showThumbnail = computed(() => !!thumbnailUrl.value)
 
-// 计算已读状态
-const isRead = computed(() => (props.item.view_count || 0) > 0)
+// 计算已读状态（v2: item_states.status == 'read' → is_unread = false）
+const isRead = computed(() => props.item.is_unread === false)
 
 function onThumbError(e) {
   e.target.style.display = 'none'
@@ -208,10 +207,10 @@ function onThumbError(e) {
           <p v-if="summaryText" :class="isRead ? 'text-xs text-slate-300 leading-relaxed line-clamp-2' : 'text-xs text-slate-500 leading-relaxed line-clamp-2'">
             {{ summaryText }}
           </p>
-          <p v-else-if="item.status === 'pending'" class="text-xs text-slate-400 italic">
+          <p v-else-if="(item.pipeline_status || item.status) === 'pending'" class="text-xs text-slate-400 italic">
             等待分析...
           </p>
-          <p v-else-if="item.status === 'processing'" class="text-xs text-indigo-400 italic">
+          <p v-else-if="(item.pipeline_status || item.status) === 'processing'" class="text-xs text-indigo-400 italic">
             正在处理...
           </p>
         </div>
@@ -223,7 +222,6 @@ function onThumbError(e) {
             :source-name="item.source_name || '未知来源'"
             :published-at="item.published_at"
             :collected-at="item.collected_at"
-            :view-count="item.view_count || 0"
             :favorited-at="item.favorited_at"
             :tags="tags"
             :show-tags="true"

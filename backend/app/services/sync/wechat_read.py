@@ -313,7 +313,12 @@ class WechatReadFetcher(BaseSyncFetcher):
                 total=len(books_payload),
             ))
 
-        stats = upsert_ebooks(db, source, books_payload)
+        # D18: 保存微信读书原始载荷至 captures 原件层
+        from app.services.blob_store import record_capture
+        cap, _ = record_capture(db, source.id, {"books": books_payload})
+        db.commit()
+
+        stats = upsert_ebooks(db, source, books_payload, capture_id=cap.id)
 
         if on_progress:
             await on_progress(SyncProgress(

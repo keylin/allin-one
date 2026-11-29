@@ -1,41 +1,289 @@
-"""Content API - 内容管理"""
+"""统一内容管理 API `/api/content`（v2 模型：覆盖全部 kind 的通用列表、分面、检索、事件流、表态标记与晋升）
+
+设计依据:
+  - docs/design_data_model.md §5, §6, §8.5, §8.6, §8.8
+  - the-one `_spec/决策记录.md` D13–D17, D22, D25, D26, D27, D33, D34, D35
+"""
+
+from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import mimetypes
 import re
-import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
-from fastapi import APIRouter, Depends, Query, UploadFile, File, Form
+from typing import Any, Optional
+
+import httpx
+import sqlalchemy as sa
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy.orm import Session, noload
-from sqlalchemy import func, or_, and_
+from sqlalchemy import and_, asc, case, desc, exists, func, or_
+from sqlalchemy.orm import Session, aliased
 
-from app.core.config import settings
 from app.core.database import get_db
 from app.core.time import utcnow
 from app.core.timezone_utils import get_local_day_boundaries
-from app.models.content import SourceConfig, ContentItem, MediaItem, ContentStatus, SourceCategory, get_source_category
-from app.models.content import ContentKind, FEED_SCOPE
-from app.models.pipeline import PipelineExecution, PipelineStep, PipelineTemplate, TriggerSource
-from app.schemas import (
-    ContentResponse, ContentDetailResponse, ContentNoteUpdate, ContentBatchDelete,
-    MediaItemSummary, ContentSubmit, ContentSubmitResponse, error_response,
+from app.models.content import (
+    FEED_SCOPE,
+    Asset,
+    ContentItem,
+    ContentStatus,
+    ItemEvent,
+    ItemLink,
+    ItemState,
+    PipelineItemStatus,
+    SourceCategory,
+    SourceConfig,
+    SourceType,
+    get_source_category,
 )
-from app.services.dedup import hamming_distance
+from app.models.kinds import (
+    ATTITUDE_FIELDS,
+    BOOK_READ_STATUSES,
+    KINDS as KIND_SPECS,
+    OCCURRENCE_EVENT_TYPES,
+    ContentKind,
+    get_kind_spec,
+    in_feed_kinds,
+)
+from app.models.pipeline import PipelineExecution, PipelineTemplate, TriggerSource
+from app.schemas import (
+    AssetSummary,
+    ContentBatchDelete,
+    ContentDetailResponse,
+    ContentNoteUpdate,
+    ContentResponse,
+    ContentSubmit,
+    ContentSubmitResponse,
+    ItemStateSummary,
+    error_response,
+)
+from app.services.blob_store import create_landed_asset, register_referenced_asset
+from app.services.book_metadata import search_google_books, search_google_books_structured
+from app.services.content_retention import delete_items_with_blobs
+from app.services.dedup import hamming_distance, is_duplicate_clause, is_not_duplicate_clause
+from app.services.film_library import (
+    IS_FILM,
+    KINDS as FILM_SUBKINDS,
+    TMDB_IMAGE_BASE,
+    WATCH_STATUSES,
+    _find_film,
+    apply_film_mark,
+    douban_probe,
+    douban_resolve,
+    enrich_film,
+    enrichment_state,
+    find_unenriched,
+    get_emby_connection,
+    get_tmdb_api_key,
+    parse_watch_event_fields,
+    resolve_or_create_film,
+    serialize_film,
+    tmdb_details,
+    tmdb_external_id,
+    tmdb_search,
+    upsert_films,
+)
+from app.services.item_events import (
+    amend_event,
+    append_event,
+    resolve_effective_events,
+    retract_event,
+    set_attitude,
+    update_observation,
+)
+from app.services.promotion import ensure_promotion_skeleton, find_promoted_doc
+from app.services.search_service import apply_search_filter, escape_like, search_items
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+_PIPELINE_STATUS_SET = {s.value for s in PipelineItemStatus}
+
+
+# ─── 请求模型 ─────────────────────────────────────────────────────────────────
+
+class MarkAllReadRequest(BaseModel):
+    source_id: str | None = None
+    pipeline_status: str | None = None
+    status: str | None = None
+    has_video: bool | None = None
+    has_audio: bool | None = None
+    has_image: bool | None = None
+    q: str | None = None
+    date_from: str | None = None
+    date_to: str | None = None
+
+
+class EventCreatePayload(BaseModel):
+    type: str
+    at: str | None = None
+    precision: str | None = None
+    text: str | None = None
+    note: str | None = None
+    location: str | None = None
+    meta: dict[str, Any] | None = None
+
+
+class UnifiedMarkRequest(BaseModel):
+    """通用表态、观测与事件写入请求"""
+
+    origin: str = "manual"
+    # 表态字段
+    status: str | None = None
+    rating: int | None = None
+    favorite: bool | None = None
+    lead: bool | None = None
+    note: str | None = None
+    tags: list[str] | None = None
+    # 观测字段
+    progress: float | None = None
+    position: Any = None
+    extra: dict[str, Any] | None = None
+    # 影视单次观看快捷字段（兼容前端影视抽屉）
+    my_rating: int | None = None
+    watched_at: str | None = None
+    comment: str | None = None
+    rewatch: bool = False
+    # 通用发生类事件（highlight / note / played / opened / finished / judged / watched）
+    event: EventCreatePayload | None = None
+
+
+class EventAmendRequest(BaseModel):
+    origin: str = "manual"
+    at: str | None = None
+    watched_at: str | None = None
+    precision: str | None = None
+    text: str | None = None
+    selected_text: str | None = None
+    note: str | None = None
+    comment: str | None = None
+    location: str | None = None
+    color: str | None = None
+    type: str | None = None
+    my_rating: int | None = None
+    rating: int | None = None
+    meta: dict[str, Any] | None = None
+
+
+class BatchMarkRequest(BaseModel):
+    ids: list[str] | None = None
+    items: list[dict[str, Any]] | None = None
+    origin: str = "manual"
+    status: str | None = None
+    favorite: bool | None = None
+    lead: bool | None = None
+    tags: list[str] | None = None
+
+
+class FilmCreateRequest(BaseModel):
+    tmdb_id: str | None = None
+    kind: str | None = "movie"
+    title: str | None = None
+    year: int | None = None
+    status: str | None = None
+    my_rating: int | None = None
+    watched_at: str | None = None
+    comment: str | None = None
+    tags: list[str] | None = None
+
+
+class FilmMetaUpdateRequest(BaseModel):
+    title: str | None = None
+    year: int | None = None
+    kind: str | None = None
+
+
+class FilmRelinkRequest(BaseModel):
+    tmdb_id: str
+    kind: str = "movie"
+
+
+class DoubanLinkRequest(BaseModel):
+    douban_id: str | None = None
+    url: str | None = None
+
+
+class BookMetaUpdateRequest(BaseModel):
+    title: str | None = None
+    author: str | None = None
+    description: str | None = None
+    isbn: str | None = None
+    publisher: str | None = None
+    language: str | None = None
+    subjects: list[str] | None = None
+    publish_date: str | None = None
+    series: str | None = None
+    page_count: int | None = None
+    isbn_10: str | None = None
+    isbn_13: str | None = None
+    cover_url: str | None = None
+
+
+class VideoDownloadCreateRequest(BaseModel):
+    url: str
+    title: str | None = None
+    source_id: str | None = None
+
+
+class EnrichApplyRequest(BaseModel):
+    content: str
+    method: str
+
+
+class ChatHistoryUpdate(BaseModel):
+    messages: list[dict]
+
+
+class ChatRequest(BaseModel):
+    messages: list[dict]
+
+
+# ─── 序列化辅助 ───────────────────────────────────────────────────────────────
+
+def _asset_url(a_id: str, state: str, source_url: str | None) -> str | None:
+    return f"/api/assets/{a_id}" if state == "landed" else source_url
+
+
+def _serialize_asset_row(a) -> dict:
+    """将轻量查询出的 Asset 元组或 ORM 对象序列化为 AssetSummary dict"""
+    url = _asset_url(a.id, a.state, a.source_url)
+    return AssetSummary(
+        id=a.id,
+        role=a.role,
+        source_url=a.source_url,
+        filename=a.filename,
+        mime=a.mime,
+        size=a.size,
+        state=a.state,
+        sha256=a.sha256,
+        meta=a.meta,
+        url=url,
+    ).model_dump()
+
+
+def _serialize_state(st: ItemState | None) -> dict | None:
+    if st is None:
+        return None
+    return ItemStateSummary(
+        status=st.status,
+        rating=st.rating,
+        favorited_at=st.favorited_at,
+        lead_at=st.lead_at,
+        note=st.note,
+        tags=list(st.tags or []),
+        marked_at=st.marked_at,
+        progress=st.progress,
+        extra=st.extra,
+    ).model_dump()
+
 
 def _extract_summary_fields(item: ContentItem) -> dict:
-    """从 analysis_result / raw_data 提取摘要、标签、情感"""
     result = {"summary_text": None, "tags": None, "sentiment": None}
-
     if item.analysis_result:
         parsed = item.analysis_result if isinstance(item.analysis_result, dict) else None
         if parsed is not None:
@@ -46,113 +294,487 @@ def _extract_summary_fields(item: ContentItem) -> dict:
         else:
             result["summary_text"] = str(item.analysis_result)[:200]
 
-    # Fallback: 从 raw_data 提取（summary → description → content[0].value）
+    if not result["summary_text"] and item.body:
+        plain_body = re.sub(r"<[^>]+>", "", item.body).strip()
+        if plain_body:
+            result["summary_text"] = plain_body[:200]
+
     if not result["summary_text"] and item.raw_data:
         raw = item.raw_data if isinstance(item.raw_data, dict) else None
         if isinstance(raw, dict):
-            fallback = raw.get("summary") or raw.get("description", "")
-            # 再回退到 RSS content 数组
+            fallback = raw.get("summary") or raw.get("description") or raw.get("overview") or ""
             if not fallback:
                 raw_content = raw.get("content")
                 if isinstance(raw_content, list) and raw_content:
                     first = raw_content[0]
-                    if isinstance(first, dict):
-                        fallback = first.get("value", "")
-                    elif isinstance(first, str):
-                        fallback = first
-            fallback = re.sub(r'<[^>]+>', '', str(fallback)).strip()
+                    fallback = first.get("value", "") if isinstance(first, dict) else str(first)
+            fallback = re.sub(r"<[^>]+>", "", str(fallback)).strip()
             result["summary_text"] = fallback[:200] if fallback else None
-
     return result
 
 
 def _estimate_reading_time(item: ContentItem) -> int | None:
-    """估算阅读时间（分钟），中文 300 字/分，英文 200 词/分"""
-    text = item.processed_content or ""
+    text = item.body or ""
     if not text:
         return None
-    # 去除 HTML 标签
-    plain = re.sub(r'<[^>]+>', '', text).strip()
+    plain = re.sub(r"<[^>]+>", "", text).strip()
     if not plain:
         return None
-    # 统计中文字符数
-    chinese_chars = len(re.findall(r'[\u4e00-\u9fff]', plain))
-    # 统计英文单词数（非中文部分）
-    non_chinese = re.sub(r'[\u4e00-\u9fff]', ' ', plain)
+    chinese_chars = len(re.findall(r"[\u4e00-\u9fff]", plain))
+    non_chinese = re.sub(r"[\u4e00-\u9fff]", " ", plain)
     english_words = len(non_chinese.split())
-    # 计算阅读时间
     minutes = chinese_chars / 300 + english_words / 200
     return max(1, round(minutes))
 
 
-def _build_media_summaries(media_items) -> list[dict]:
-    """构建媒体项轻量摘要列表"""
-    summaries = []
-    for mi in media_items:
-        thumbnail = None
-        duration = None
-        if mi.metadata_json:
-            meta = mi.metadata_json if isinstance(mi.metadata_json, dict) else {}
-            thumbnail = meta.get("thumbnail_path")
-            duration = meta.get("duration")
-        summaries.append(MediaItemSummary(
-            id=mi.id,
-            media_type=mi.media_type,
-            original_url=mi.original_url,
-            local_path=mi.local_path,
-            thumbnail_path=thumbnail,
-            duration=duration,
-            status=mi.status,
-            playback_position=mi.playback_position or 0,
-            last_played_at=mi.last_played_at,
-            is_favorited=mi.is_favorited or False,
-            favorited_at=mi.favorited_at,
-        ).model_dump())
-    return summaries
+def _derive_card_media_info(assets_list: list[dict], item: ContentItem) -> tuple[str, bool, str | None]:
+    """根据资源列表计算卡片展示用的 `(content_type, has_thumbnail, cover_url)`"""
+    mimes = [(a.get("mime") or "").lower() for a in assets_list]
+    has_video = any(m.startswith("video/") for m in mimes)
+    has_audio = any(m.startswith("audio/") for m in mimes)
+    has_image = any(m.startswith("image/") for m in mimes)
+
+    if has_video:
+        ctype = "video"
+    elif has_audio:
+        ctype = "audio"
+    elif has_image:
+        ctype = "image"
+    else:
+        ctype = "text"
+
+    cover_url = None
+    for preferred_role in ("cover", "poster", "inline"):
+        hit = next(
+            (
+                a
+                for a in assets_list
+                if a.get("role") == preferred_role
+                and ((a.get("mime") or "").startswith("image/") or preferred_role in ("cover", "poster"))
+                and a.get("url")
+            ),
+            None,
+        )
+        if hit:
+            cover_url = hit["url"]
+            break
+    if not cover_url and isinstance(item.raw_data, dict):
+        cover_url = item.raw_data.get("cover_url") or item.raw_data.get("pic")
+
+    return ctype, bool(cover_url), cover_url
 
 
+def _batch_load_lightweight_assets(db: Session, item_ids: list[str]) -> dict[str, list[dict]]:
+    """批量查询 Asset 元数据（显式排除 `Asset.data` 大字节列！）"""
+    out: dict[str, list[dict]] = {iid: [] for iid in item_ids}
+    if not item_ids:
+        return out
+    rows = (
+        db.query(
+            Asset.id,
+            Asset.content_id,
+            Asset.role,
+            Asset.source_url,
+            Asset.filename,
+            Asset.mime,
+            Asset.size,
+            Asset.state,
+            Asset.sha256,
+            Asset.meta,
+        )
+        .filter(Asset.content_id.in_(item_ids))
+        .order_by(Asset.created_at.asc())
+        .all()
+    )
+    for r in rows:
+        out.setdefault(r.content_id, []).append(_serialize_asset_row(r))
+    return out
 
-# ---- CRUD ----
+
+async def _defer_promotion_if_needed(db: Session, item: ContentItem, origin: str) -> ContentItem | None:
+    """手动收藏 `promote_to=doc` 的条目时，同事务建 `doc` 骨架并异步投递晋升落地任务（D16, D35）"""
+    if origin != "manual":
+        return None
+    doc = ensure_promotion_skeleton(db, item)
+    if doc is None:
+        return None
+    db.commit()
+    if doc.pipeline_status != PipelineItemStatus.READY.value:
+        try:
+            from app.tasks.procrastinate_app import async_defer
+            from app.tasks.promotion_tasks import run_post_promotion
+
+            await async_defer(run_post_promotion, doc_id=doc.id)
+        except Exception as e:
+            logger.warning(f"[promotion] async_defer fallback to sync for doc={doc.id}: {e}")
+            from app.services.promotion import execute_promotion
+            execute_promotion(db, doc.id)
+    return doc
+
+
+def _parse_iso_naive(val: str | None) -> datetime | None:
+    if not val:
+        return None
+    try:
+        return datetime.fromisoformat(val.replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _get_or_create_user_source(db: Session, source_type: str, default_name: str) -> SourceConfig:
+    src = db.query(SourceConfig).filter(SourceConfig.source_type == source_type).first()
+    if src:
+        return src
+    src = SourceConfig(
+        id=uuid.uuid4().hex,
+        name=default_name,
+        source_type=source_type,
+        schedule_enabled=False,
+        schedule_mode="manual",
+        is_active=True,
+    )
+    db.add(src)
+    db.flush()
+    return src
+
+
+# ─── 影视与图书列表专用组装（挂在统一 GET /api/content 下） ──────────────────
+
+def _list_film_items(
+    db: Session,
+    *,
+    page: int,
+    page_size: int,
+    q: str | None,
+    status: str | None,
+    film_kind: str | None,
+    genre: str | None,
+    tag: str | None,
+    year_from: int | None,
+    year_to: int | None,
+    in_emby: bool | None,
+    min_rating: int | None,
+    sort: str,
+    order: str,
+) -> dict:
+    query = (
+        db.query(ContentItem, ItemState)
+        .outerjoin(ItemState, ItemState.content_id == ContentItem.id)
+        .filter(IS_FILM)
+    )
+
+    if q:
+        query = apply_search_filter(query, q, kinds=[ContentKind.FILM.value], hide_promoted_post=False)
+    if status:
+        wanted = [s.strip() for s in status.split(",") if s.strip() in WATCH_STATUSES]
+        if wanted:
+            non_unmarked = [s for s in wanted if s != "unmarked"]
+            conds = []
+            if non_unmarked:
+                conds.append(ItemState.status.in_(non_unmarked))
+            if "unmarked" in wanted:
+                conds.append(or_(ItemState.content_id.is_(None), ItemState.status.is_(None), ItemState.status == "unmarked"))
+            if conds:
+                query = query.filter(or_(*conds))
+    if film_kind in FILM_SUBKINDS:
+        query = query.filter(ContentItem.raw_data["kind"].astext == film_kind)
+    if genre:
+        query = query.filter(ContentItem.raw_data["genres"].contains([genre]))
+    if tag:
+        query = query.filter(ItemState.tags.any(tag))
+    if year_from is not None:
+        query = query.filter(ContentItem.raw_data["year"].astext.cast(sa.Integer) >= year_from)
+    if year_to is not None:
+        query = query.filter(ContentItem.raw_data["year"].astext.cast(sa.Integer) <= year_to)
+    if in_emby is True:
+        query = query.filter(ContentItem.raw_data["emby"]["in_library"].astext == "true")
+    elif in_emby is False:
+        query = query.filter(
+            or_(
+                ContentItem.raw_data["emby"]["in_library"].astext.is_(None),
+                ContentItem.raw_data["emby"]["in_library"].astext != "true",
+            )
+        )
+    if min_rating is not None:
+        query = query.filter(ItemState.rating >= min_rating)
+
+    total = query.count()
+
+    sort_map = {
+        "updated_at": func.coalesce(ItemState.marked_at, ContentItem.updated_at),
+        "year": ContentItem.raw_data["year"].astext.cast(sa.Integer),
+        "title": ContentItem.title,
+        "my_rating": ItemState.rating,
+        "last_played": ContentItem.raw_data["emby"]["last_played_at"].astext,
+        "community_rating": ContentItem.raw_data["community_rating"].astext.cast(sa.Float),
+        "created_at": ContentItem.created_at,
+    }
+    col = sort_map.get(sort, sort_map["updated_at"])
+    expr = desc(col).nulls_last() if order != "asc" else asc(col).nulls_last()
+    dropped_last = sa.case((ItemState.status == "dropped", 1), else_=0)
+    rows = (
+        query.order_by(dropped_last, expr, ContentItem.title.asc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+
+    cids = [c.id for c, _ in rows]
+    events_map: dict[str, list[ItemEvent]] = {cid: [] for cid in cids}
+    poster_map: dict[str, str] = {}
+    if cids:
+        for ev in (
+            db.query(ItemEvent)
+            .filter(
+                ItemEvent.content_id.in_(cids),
+                ItemEvent.type.in_(["watched", "amend", "retract"]),
+            )
+            .all()
+        ):
+            events_map.setdefault(ev.content_id, []).append(ev)
+        for aid, cid in (
+            db.query(Asset.id, Asset.content_id)
+            .filter(Asset.content_id.in_(cids), Asset.role == "poster", Asset.state == "landed")
+            .all()
+        ):
+            poster_map[cid] = aid
+
+    emby_conn = get_emby_connection(db)
+    data = [
+        serialize_film(
+            c,
+            state=st,
+            events=events_map.get(c.id, []),
+            poster_asset_id=poster_map.get(c.id),
+            brief=True,
+            emby_conn=emby_conn,
+        )
+        for c, st in rows
+    ]
+    return {
+        "code": 0,
+        "data": data,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "message": "ok",
+    }
+
+
+def _list_book_items(
+    db: Session,
+    *,
+    page: int,
+    page_size: int,
+    q: str | None,
+    source: str | None,
+    author: str | None,
+    category: str | None,
+    status: str | None,
+    sort_by: str,
+    sort_order: str,
+) -> dict:
+    retract_ev = aliased(ItemEvent)
+    ann_count_sq = (
+        db.query(
+            ItemEvent.content_id.label("content_id"),
+            func.count(ItemEvent.id).label("ann_count"),
+        )
+        .filter(
+            ItemEvent.type.in_(["highlight", "note"]),
+            ~exists().where(
+                and_(
+                    retract_ev.target_id == ItemEvent.id,
+                    retract_ev.type == "retract",
+                )
+            ),
+        )
+        .group_by(ItemEvent.content_id)
+        .subquery()
+    )
+
+    query = (
+        db.query(ContentItem, ItemState, ann_count_sq.c.ann_count)
+        .outerjoin(ItemState, ItemState.content_id == ContentItem.id)
+        .outerjoin(ann_count_sq, ann_count_sq.c.content_id == ContentItem.id)
+        .filter(ContentItem.kind == ContentKind.BOOK.value)
+    )
+
+    if q:
+        query = apply_search_filter(query, q, kinds=[ContentKind.BOOK.value], hide_promoted_post=False)
+    if source:
+        query = query.filter(ContentItem.raw_data["source"].astext == source)
+    if author:
+        query = query.filter(ContentItem.author == author)
+    if category:
+        query = query.filter(ContentItem.raw_data["subjects"].contains([category]))
+    if status:
+        wanted = [s.strip() for s in status.split(",") if s.strip() in BOOK_READ_STATUSES]
+        if wanted:
+            query = query.filter(ItemState.status.in_(wanted))
+
+    total = query.count()
+
+    sort_map = {
+        "title": ContentItem.title,
+        "created_at": ContentItem.created_at,
+        "annotation_count": ann_count_sq.c.ann_count,
+    }
+    if sort_by == "updated_at":
+        sort_col = func.coalesce(ItemState.updated_at, ContentItem.updated_at, ContentItem.created_at)
+    else:
+        sort_col = sort_map.get(sort_by, ContentItem.created_at)
+    order_expr = desc(sort_col).nulls_last() if sort_order != "asc" else asc(sort_col).nulls_last()
+
+    rows = query.order_by(order_expr, ContentItem.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    cids = [c.id for c, _, _ in rows]
+    assets_map = _batch_load_lightweight_assets(db, cids)
+
+    data = []
+    for content, st, ann_count in rows:
+        raw = content.raw_data if isinstance(content.raw_data, dict) else {}
+        item_assets = assets_map.get(content.id, [])
+        _, _, cover_url = _derive_card_media_info(item_assets, content)
+        pos_extra = (st.extra or {}).get("position") if (st and isinstance(st.extra, dict)) else {}
+        section_title = pos_extra.get("section_title") if isinstance(pos_extra, dict) else None
+
+        data.append(
+            {
+                "id": content.id,
+                "content_id": content.id,
+                "kind": content.kind,
+                "title": content.title,
+                "author": content.author,
+                "format": raw.get("format", "epub"),
+                "file_size": raw.get("file_size"),
+                "cover_url": cover_url,
+                "subjects": raw.get("subjects") or [],
+                "progress": float(st.progress or 0) if st else float(raw.get("reading_progress") or 0),
+                "status": st.status if st else None,
+                "section_title": section_title,
+                "last_read_at": st.updated_at.isoformat() if (st and st.updated_at) else None,
+                "created_at": content.created_at.isoformat() if content.created_at else None,
+                "source": raw.get("source"),
+                "external_id": content.external_id,
+                "annotation_count": int(ann_count or 0),
+                "is_favorited": bool(st and st.favorited_at is not None),
+                "state": _serialize_state(st),
+                "assets": item_assets,
+            }
+        )
+
+    return {
+        "code": 0,
+        "data": data,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "message": "ok",
+    }
+
+
+# ─── 通用列表 / 分面 / 统计 / 事件流 / 检索 ──────────────────────────────────
 
 SORT_COLUMNS = {
-    'collected_at': ContentItem.collected_at,
-    'published_at': ContentItem.published_at,
-    'updated_at': ContentItem.updated_at,
-    'title': ContentItem.title,
-    'view_count': ContentItem.view_count,
-    'last_viewed_at': ContentItem.last_viewed_at,
-    'favorited_at': ContentItem.favorited_at,
+    "collected_at": ContentItem.collected_at,
+    "published_at": ContentItem.published_at,
+    "updated_at": ContentItem.updated_at,
+    "title": ContentItem.title,
+    "favorited_at": ItemState.favorited_at,
+    "marked_at": ItemState.marked_at,
 }
 
 
 @router.get("")
 def list_content(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
+    page_size: int = Query(20, ge=1, le=500),
+    kind: str | None = Query(None, description="领域过滤，逗号分隔；不传默认为通用信息流 FEED_SCOPE；all=全领域"),
     source_id: str | None = Query(None),
-    status: str | None = Query(None),
-    has_video: bool | None = Query(None, description="筛选包含视频的内容"),
-    has_audio: bool | None = Query(None, description="筛选包含音频的内容"),
-    has_image: bool | None = Query(None, description="筛选包含图片的内容"),
-    has_ebook: bool | None = Query(None, description="筛选包含电子书的内容"),
-    q: str | None = Query(None, max_length=200, description="搜索标题"),
+    pipeline_status: str | None = Query(None, description="流水线状态: pending/processing/ready/analyzed/failed"),
+    status: str | None = Query(None, description="兼容过滤: 流水线状态或条目表态 status"),
+    state_status: str | None = Query(None, description="按 item_states.status 过滤"),
+    has_video: bool | None = Query(None),
+    has_audio: bool | None = Query(None),
+    has_image: bool | None = Query(None),
+    q: str | None = Query(None, max_length=200),
+    search: str | None = Query(None, max_length=200),
     is_favorited: bool | None = Query(None),
-    is_unread: bool | None = Query(None, description="未读过滤: true=未读, false=已读"),
-    date_from: str | None = Query(None, description="起始日期 YYYY-MM-DD"),
-    date_to: str | None = Query(None, description="结束日期 YYYY-MM-DD"),
-    date_field: str | None = Query(None, description="日期筛选字段: collected_at / published_at（默认跟随 sort_by）"),
-    favorited_from: str | None = Query(None, description="收藏起始日期 YYYY-MM-DD (favorited_at)"),
-    favorited_to: str | None = Query(None, description="收藏结束日期 YYYY-MM-DD (favorited_at)"),
-    tag: str | None = Query(None, description="按标签筛选"),
-    hide_duplicates: bool = Query(True, description="隐藏相似重复内容 (默认 true)"),
-    duplicates_only: bool = Query(False, description="仅显示重复内容"),
-    sort_by: str | None = Query(None, description="排序字段: collected_at / published_at / updated_at / title"),
-    sort_order: str | None = Query(None, description="排序方向: desc / asc"),
-    cursor_id: str | None = Query(None, description="游标: 上一页最后一条的 ID，用于游标分页"),
+    is_lead: bool | None = Query(None),
+    is_unread: bool | None = Query(None),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+    date_field: str | None = Query(None),
+    favorited_from: str | None = Query(None),
+    favorited_to: str | None = Query(None),
+    tag: str | None = Query(None),
+    hide_duplicates: bool = Query(True),
+    duplicates_only: bool = Query(False),
+    # 影视与图书领域扩展筛选参数
+    film_kind: str | None = Query(None, description="影视子类型: movie / series"),
+    genre: str | None = Query(None),
+    year_from: int | None = Query(None),
+    year_to: int | None = Query(None),
+    in_emby: bool | None = Query(None),
+    min_rating: int | None = Query(None, ge=1, le=10),
+    source: str | None = Query(None, description="图书平台标识"),
+    author: str | None = Query(None),
+    category: str | None = Query(None),
+    sort: str | None = Query(None),
+    order: str | None = Query(None),
+    sort_by: str | None = Query(None),
+    sort_order: str | None = Query(None),
+    cursor_id: str | None = Query(None),
     db: Session = Depends(get_db),
 ):
-    """分页查询内容列表"""
-    query = db.query(ContentItem).filter(FEED_SCOPE)   # 影视等资料库领域有专属页面，不进通用列表
+    """统一分页查询条目列表（按 `kind` 分发视图适配器，底层共享一张表与检索规则）"""
+    kw = (q if q is not None else search) or None
+
+    if kind == ContentKind.FILM.value:
+        return _list_film_items(
+            db,
+            page=page,
+            page_size=page_size,
+            q=kw,
+            status=state_status or status,
+            film_kind=film_kind,
+            genre=genre,
+            tag=tag,
+            year_from=year_from,
+            year_to=year_to,
+            in_emby=in_emby,
+            min_rating=min_rating,
+            sort=sort or sort_by or "updated_at",
+            order=order or sort_order or "desc",
+        )
+
+    if kind == ContentKind.BOOK.value:
+        return _list_book_items(
+            db,
+            page=page,
+            page_size=page_size,
+            q=kw,
+            source=source,
+            author=author,
+            category=category,
+            status=state_status or status,
+            sort_by=sort_by or sort or "updated_at",
+            sort_order=sort_order or order or "desc",
+        )
+
+    query = db.query(ContentItem).outerjoin(ItemState, ItemState.content_id == ContentItem.id)
+
+    selected_kinds: list[str] | None = None
+    if kind and kind != "all":
+        selected_kinds = [k.strip() for k in kind.split(",") if k.strip() in KIND_SPECS]
+        if selected_kinds:
+            query = query.filter(ContentItem.kind.in_(selected_kinds))
+        else:
+            query = query.filter(sa.false())
+    elif kind is None:
+        # 收藏筛选跨信息流与晋升后的 doc 时若未传 kind，保持 FEED_SCOPE；前端收藏页可传 kind=all 或 post,doc,note,brief
+        query = query.filter(FEED_SCOPE)
+        selected_kinds = list(in_feed_kinds())
 
     if source_id:
         ids = [s.strip() for s in source_id.split(",") if s.strip()]
@@ -160,217 +782,202 @@ def list_content(
             query = query.filter(ContentItem.source_id == ids[0])
         elif ids:
             query = query.filter(ContentItem.source_id.in_(ids))
-    if status:
-        query = query.filter(ContentItem.status == status)
+
+    eff_pstatus = pipeline_status or (status if status in _PIPELINE_STATUS_SET else None)
+    eff_sstatus = state_status or (status if status and status not in _PIPELINE_STATUS_SET else None)
+    if eff_pstatus:
+        query = query.filter(ContentItem.pipeline_status == eff_pstatus)
+    if eff_sstatus:
+        query = query.filter(ItemState.status == eff_sstatus)
+
+    def _asset_mime_filter(prefix: str, flag: bool):
+        cond = exists().where(
+            and_(Asset.content_id == ContentItem.id, Asset.mime.ilike(f"{prefix}%"))
+        )
+        return cond if flag else ~cond
+
     if has_video is not None:
-        if has_video:
-            query = query.filter(
-                ContentItem.media_items.any(MediaItem.media_type == "video")
-            )
-        else:
-            query = query.filter(
-                ~ContentItem.media_items.any(MediaItem.media_type == "video")
-            )
+        query = query.filter(_asset_mime_filter("video/", has_video))
     if has_audio is not None:
-        if has_audio:
-            query = query.filter(
-                ContentItem.media_items.any(MediaItem.media_type == "audio")
-            )
-        else:
-            query = query.filter(
-                ~ContentItem.media_items.any(MediaItem.media_type == "audio")
-            )
+        query = query.filter(_asset_mime_filter("audio/", has_audio))
     if has_image is not None:
-        if has_image:
-            query = query.filter(
-                ContentItem.media_items.any(MediaItem.media_type == "image")
-            )
-        else:
-            query = query.filter(
-                ~ContentItem.media_items.any(MediaItem.media_type == "image")
-            )
-    if has_ebook is not None:
-        if has_ebook:
-            query = query.filter(
-                ContentItem.media_items.any(MediaItem.media_type == "ebook")
-            )
-        else:
-            query = query.filter(
-                ~ContentItem.media_items.any(MediaItem.media_type == "ebook")
-            )
-    if q:
-        pattern = f"%{q}%"
-        query = query.filter(ContentItem.title.ilike(pattern))
+        query = query.filter(_asset_mime_filter("image/", has_image))
+
+    if kw:
+        query = apply_search_filter(
+            query,
+            kw,
+            kinds=selected_kinds,
+            hide_promoted_post=(selected_kinds != [ContentKind.POST.value]),
+        )
+
     if is_favorited is not None:
-        query = query.filter(ContentItem.is_favorited == is_favorited)
+        if is_favorited:
+            query = query.filter(ItemState.favorited_at.isnot(None))
+        else:
+            query = query.filter(or_(ItemState.content_id.is_(None), ItemState.favorited_at.is_(None)))
+
+    if is_lead is not None:
+        if is_lead:
+            query = query.filter(ItemState.lead_at.isnot(None))
+        else:
+            query = query.filter(or_(ItemState.content_id.is_(None), ItemState.lead_at.is_(None)))
+
     if is_unread is not None:
         if is_unread:
-            query = query.filter((ContentItem.view_count == 0) | (ContentItem.view_count.is_(None)))
+            query = query.filter(or_(ItemState.content_id.is_(None), ItemState.status.is_(None), ItemState.status != "read"))
         else:
-            query = query.filter(ContentItem.view_count > 0)
+            query = query.filter(ItemState.status == "read")
 
-    # 日期筛选：默认跟随 sort_by 字段，确保筛选语义与排序一致
+    eff_sort_by = sort_by or sort
+    eff_sort_order = sort_order or order
     _date_col_map = {"published_at": ContentItem.published_at, "collected_at": ContentItem.collected_at}
-    _effective_date_field = date_field or sort_by or "collected_at"
-    _date_column = _date_col_map.get(_effective_date_field, ContentItem.collected_at)
+    _date_column = _date_col_map.get(date_field or eff_sort_by or "collected_at", ContentItem.collected_at)
 
     if date_from:
-        try:
-            dt = datetime.fromisoformat(date_from).replace(tzinfo=None)
+        dt = _parse_iso_naive(date_from)
+        if dt:
             query = query.filter(_date_column >= dt)
-        except ValueError:
-            pass
     if date_to:
-        try:
-            dt = datetime.fromisoformat(date_to).replace(
-                hour=23, minute=59, second=59, tzinfo=None)
-            query = query.filter(_date_column <= dt)
-        except ValueError:
-            pass
+        dt = _parse_iso_naive(date_to)
+        if dt:
+            query = query.filter(_date_column <= dt.replace(hour=23, minute=59, second=59))
 
     if favorited_from:
-        try:
-            dt = datetime.fromisoformat(favorited_from).replace(tzinfo=None)
-            query = query.filter(ContentItem.favorited_at >= dt)
-        except ValueError:
-            pass
+        dt = _parse_iso_naive(favorited_from)
+        if dt:
+            query = query.filter(ItemState.favorited_at >= dt)
     if favorited_to:
-        try:
-            dt = datetime.fromisoformat(favorited_to).replace(
-                hour=23, minute=59, second=59, tzinfo=None)
-            query = query.filter(ContentItem.favorited_at <= dt)
-        except ValueError:
-            pass
+        dt = _parse_iso_naive(favorited_to)
+        if dt:
+            query = query.filter(ItemState.favorited_at <= dt.replace(hour=23, minute=59, second=59))
 
     if tag:
-        # analysis_result 已是 JSONB 列；tags 是字符串数组，用 @> 精确匹配数组成员
         query = query.filter(
-            ContentItem.analysis_result["tags"].contains([tag])
+            or_(
+                ContentItem.analysis_result["tags"].contains([tag]),
+                ItemState.tags.any(tag),
+            )
         )
 
     if duplicates_only:
-        query = query.filter(ContentItem.duplicate_of_id.isnot(None))
+        query = query.filter(is_duplicate_clause())
     elif hide_duplicates:
-        query = query.filter(ContentItem.duplicate_of_id.is_(None))
+        query = query.filter(is_not_duplicate_clause())
 
-    # 排序: 白名单校验，非法值 fallback collected_at desc
-    col = SORT_COLUMNS.get(sort_by, ContentItem.collected_at)
-    if sort_order == 'asc':
-        order_expr = col.asc().nulls_last()
-    else:
-        order_expr = col.desc().nulls_last()
+    col = SORT_COLUMNS.get(eff_sort_by or "", ContentItem.collected_at)
+    order_expr = col.asc().nulls_last() if eff_sort_order == "asc" else col.desc().nulls_last()
 
     total = query.count()
 
-    # 游标分页 vs OFFSET 分页
     if cursor_id:
-        cursor_item = db.query(col, ContentItem.id).filter(ContentItem.id == cursor_id).first()
-        if cursor_item:
-            cursor_val, cid = cursor_item
-            if cursor_val is not None:
-                # 二级排序始终 id DESC，所以同值时取 id < cid
-                if sort_order == 'asc':
-                    query = query.filter(
-                        or_(col > cursor_val, and_(col == cursor_val, ContentItem.id < cid))
-                    )
-                else:
-                    query = query.filter(
-                        or_(col < cursor_val, and_(col == cursor_val, ContentItem.id < cid))
-                    )
-            else:
-                # 排序字段为 NULL 的记录放在最后（nulls_last），按 id DESC 继续
-                query = query.filter(col.is_(None), ContentItem.id < cid)
-        items = (
-            query.options(noload(ContentItem.media_items))
-            .order_by(order_expr, ContentItem.id.desc())
-            .limit(page_size)
-            .all()
+        cursor_row = (
+            db.query(col, ContentItem.id)
+            .select_from(ContentItem)
+            .outerjoin(ItemState, ItemState.content_id == ContentItem.id)
+            .filter(ContentItem.id == cursor_id)
+            .first()
         )
+        if cursor_row:
+            cursor_val, cid = cursor_row
+            if cursor_val is not None:
+                if eff_sort_order == "asc":
+                    query = query.filter(or_(col > cursor_val, and_(col == cursor_val, ContentItem.id < cid)))
+                else:
+                    query = query.filter(or_(col < cursor_val, and_(col == cursor_val, ContentItem.id < cid)))
+            else:
+                query = query.filter(col.is_(None), ContentItem.id < cid)
+        items = query.order_by(order_expr, ContentItem.id.desc()).limit(page_size).all()
     else:
         items = (
-            query.options(noload(ContentItem.media_items))
-            .order_by(order_expr, ContentItem.id.desc())
+            query.order_by(order_expr, ContentItem.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
             .all()
         )
 
-    # 批量查询 source_name，消除 N+1
-    source_ids = list({item.source_id for item in items if item.source_id})
-    source_map = {}
-    if source_ids:
-        sources = db.query(SourceConfig.id, SourceConfig.name).filter(
-            SourceConfig.id.in_(source_ids)
-        ).all()
-        source_map = {s.id: s.name for s in sources}
+    item_ids = [it.id for it in items]
+    source_ids = list({it.source_id for it in items if it.source_id})
+    source_map = (
+        dict(db.query(SourceConfig.id, SourceConfig.name).filter(SourceConfig.id.in_(source_ids)).all())
+        if source_ids
+        else {}
+    )
+    state_map = (
+        {s.content_id: s for s in db.query(ItemState).filter(ItemState.content_id.in_(item_ids)).all()}
+        if item_ids
+        else {}
+    )
+    assets_map = _batch_load_lightweight_assets(db, item_ids)
 
-    # 批量查询 media_items
-    item_ids = [item.id for item in items]
-    media_items_map: dict[str, list] = {iid: [] for iid in item_ids}
+    # 批量查 post -> doc 晋升映射
+    promoted_map: dict[str, str] = {}
     if item_ids:
-        all_media = db.query(MediaItem).filter(MediaItem.content_id.in_(item_ids)).all()
-        for mi in all_media:
-            media_items_map[mi.content_id].append(mi)
+        doc_alias = aliased(ContentItem)
+        for src_id, doc_id in (
+            db.query(ItemLink.to_id, ItemLink.from_id)
+            .join(doc_alias, doc_alias.id == ItemLink.from_id)
+            .filter(
+                ItemLink.to_id.in_(item_ids),
+                ItemLink.rel == "derived_from",
+                doc_alias.kind == ContentKind.DOC.value,
+            )
+            .all()
+        ):
+            promoted_map[src_id] = doc_id
 
-    # 批量查询重复项计数和来源 (折叠指示器)
+    # 批量查重复项计数与来源
     dup_count_map: dict[str, int] = {}
     dup_sources_map: dict[str, list] = {}
     if item_ids:
         dup_rows = (
-            db.query(ContentItem.duplicate_of_id, func.count(ContentItem.id))
-            .filter(ContentItem.duplicate_of_id.in_(item_ids))
-            .group_by(ContentItem.duplicate_of_id)
+            db.query(ItemLink.to_id, func.count(ItemLink.from_id))
+            .filter(ItemLink.to_id.in_(item_ids), ItemLink.rel == "duplicate_of")
+            .group_by(ItemLink.to_id)
             .all()
         )
-        dup_count_map = {row[0]: row[1] for row in dup_rows}
-
+        dup_count_map = {r[0]: r[1] for r in dup_rows}
         if dup_count_map:
+            dup_item = aliased(ContentItem)
             dup_source_rows = (
-                db.query(
-                    ContentItem.duplicate_of_id,
-                    SourceConfig.id,
-                    SourceConfig.name,
-                )
-                .join(SourceConfig, ContentItem.source_id == SourceConfig.id)
-                .filter(ContentItem.duplicate_of_id.in_(list(dup_count_map.keys())))
+                db.query(ItemLink.to_id, SourceConfig.id, SourceConfig.name)
+                .join(dup_item, dup_item.id == ItemLink.from_id)
+                .join(SourceConfig, dup_item.source_id == SourceConfig.id)
+                .filter(ItemLink.to_id.in_(list(dup_count_map.keys())), ItemLink.rel == "duplicate_of")
                 .all()
             )
-            for dup_of_id, sid, sname in dup_source_rows:
-                lst = dup_sources_map.setdefault(dup_of_id, [])
-                if not any(s["source_id"] == sid for s in lst):
+            for orig_id, sid, sname in dup_source_rows:
+                lst = dup_sources_map.setdefault(orig_id, [])
+                if not any(x["source_id"] == sid for x in lst):
                     lst.append({"source_id": sid, "source_name": sname})
 
-    # 组装响应
     result_list = []
     for item in items:
-        data = ContentResponse.model_validate(item).model_dump(exclude={"media_items"})
+        st = state_map.get(item.id)
+        item_assets = assets_map.get(item.id, [])
+        ctype, has_thumb, cover_url = _derive_card_media_info(item_assets, item)
+
+        data = ContentResponse.model_validate(item).model_dump(exclude={"assets", "state"})
         data["source_name"] = source_map.get(item.source_id)
+        data["state"] = _serialize_state(st)
+        data["is_favorited"] = bool(st and st.favorited_at is not None)
+        data["favorited_at"] = st.favorited_at.isoformat() if (st and st.favorited_at) else None
+        data["is_lead"] = bool(st and st.lead_at is not None)
+        data["lead_at"] = st.lead_at.isoformat() if (st and st.lead_at) else None
+        data["is_unread"] = not bool(st and st.status == "read")
+        data["user_note"] = st.note if st else None
+        data["promoted_doc_id"] = promoted_map.get(item.id)
         data.update(_extract_summary_fields(item))
-        mi_list = media_items_map.get(item.id, [])
-        data["media_items"] = _build_media_summaries(mi_list)
-        # has_thumbnail: 存在已下载的 video/image MediaItem
-        data["has_thumbnail"] = any(
-            mi.media_type in ("video", "image") and mi.status == "downloaded"
-            for mi in mi_list
-        )
-        # content_type: 从 media_items 派生（ebook > video > audio > image > text）
-        media_types_set = {mi.media_type for mi in mi_list}
-        if "ebook" in media_types_set:
-            data["content_type"] = "ebook"
-        elif "video" in media_types_set:
-            data["content_type"] = "video"
-        elif "audio" in media_types_set:
-            data["content_type"] = "audio"
-        elif "image" in media_types_set:
-            data["content_type"] = "image"
-        else:
-            data["content_type"] = "text"
+        if st and st.tags:
+            merged_tags = list(dict.fromkeys([*(data.get("tags") or []), *st.tags]))
+            data["tags"] = merged_tags
+        data["assets"] = item_assets
+        data["content_type"] = ctype
+        data["has_thumbnail"] = has_thumb
+        data["cover_url"] = cover_url
         data["reading_time_min"] = _estimate_reading_time(item)
-        # audio_duration: 从 raw_data.itunes.duration 提取（播客卡片显示）
-        if any(mi.media_type == "audio" for mi in mi_list) and item.raw_data:
-            raw = item.raw_data if isinstance(item.raw_data, dict) else {}
-            data["audio_duration"] = raw.get("itunes", {}).get("duration")
-        # 重复折叠信息
+        if ctype == "audio" and isinstance(item.raw_data, dict):
+            data["audio_duration"] = (item.raw_data.get("itunes") or {}).get("duration")
         data["duplicate_count"] = dup_count_map.get(item.id, 0)
         data["duplicate_sources"] = dup_sources_map.get(item.id, [])
         result_list.append(data)
@@ -385,289 +992,202 @@ def list_content(
     }
 
 
-@router.post("/delete-all")
-def delete_all_content(db: Session = Depends(get_db)):
-    """删除全部信息流内容（级联删除关联流水线和媒体）
+@router.get("/facets")
+def get_content_facets(
+    kind: str | None = Query(None, description="按 kind 返回筛选维度与状态计数"),
+    db: Session = Depends(get_db),
+):
+    """通用领域分面与统计接口（替代各领域私有的 `/stats` / `/filters`）"""
+    if kind == ContentKind.FILM.value:
+        rows = (
+            db.query(ContentItem, ItemState)
+            .outerjoin(ItemState, ItemState.content_id == ContentItem.id)
+            .filter(IS_FILM)
+            .all()
+        )
+        by_status = {s: 0 for s in WATCH_STATUSES}
+        by_kind = {k: 0 for k in FILM_SUBKINDS}
+        in_emby = unenriched = partial = enrich_failed = douban_missing = 0
+        genres: dict[str, int] = {}
+        tags: dict[str, int] = {}
+        years: set[int] = set()
+        tmdb_configured = bool(get_tmdb_api_key(db))
 
-    只作用于信息流口径 (FEED_SCOPE)：影视库等资料库领域连同观看记录不在此列。
-    """
-    total = db.query(func.count(ContentItem.id)).filter(FEED_SCOPE).scalar()
-    if total == 0:
-        return {"code": 0, "data": {"deleted": 0}, "message": "没有内容可删除"}
+        for content, st in rows:
+            st_status = (st.status if st and st.status else None) or "unmarked"
+            by_status[st_status] = by_status.get(st_status, 0) + 1
+            for t in (st.tags if st and st.tags else []):
+                tags[t] = tags.get(t, 0) + 1
+            raw = content.raw_data if isinstance(content.raw_data, dict) else {}
+            sub_k = raw.get("kind") or "movie"
+            by_kind[sub_k] = by_kind.get(sub_k, 0) + 1
+            if (raw.get("emby") or {}).get("in_library"):
+                in_emby += 1
+            for g in raw.get("genres") or []:
+                genres[g] = genres.get(g, 0) + 1
+            if raw.get("year"):
+                years.add(int(raw["year"]))
+            if not (raw.get("provider_ids") or {}).get("douban"):
+                douban_missing += 1
+            es = enrichment_state(raw, tmdb_configured)
+            if es == "failed":
+                enrich_failed += 1
+            elif es == "skeleton":
+                unenriched += 1
+            elif es == "partial":
+                partial += 1
+                if tmdb_configured:
+                    unenriched += 1
 
-    # 级联删除关联 pipeline executions 及其 steps
-    execution_ids = [
-        eid for (eid,) in db.query(PipelineExecution.id)
-        .filter(PipelineExecution.content_id.isnot(None)).all()
-    ]
-    if execution_ids:
-        db.query(PipelineStep).filter(
-            PipelineStep.pipeline_id.in_(execution_ids)
-        ).delete(synchronize_session=False)
-        db.query(PipelineExecution).filter(
-            PipelineExecution.id.in_(execution_ids)
-        ).delete(synchronize_session=False)
+        return {
+            "code": 0,
+            "data": {
+                "total": len(rows),
+                "by_status": by_status,
+                "by_kind": by_kind,
+                "in_emby": in_emby,
+                "genres": [g for g, _ in sorted(genres.items(), key=lambda kv: (-kv[1], kv[0]))],
+                "tags": [t for t, _ in sorted(tags.items(), key=lambda kv: (-kv[1], kv[0]))],
+                "years": sorted(years, reverse=True),
+                "unenriched": unenriched,
+                "douban_missing": douban_missing,
+                "partial": partial,
+                "enrich_failed": enrich_failed,
+                "tmdb_configured": tmdb_configured,
+                "emby_configured": get_emby_connection(db) is not None,
+            },
+            "message": "ok",
+        }
 
-    # 删除所有媒体和内容
-    db.query(MediaItem).delete(synchronize_session=False)
-    deleted = db.query(ContentItem).filter(FEED_SCOPE).delete(synchronize_session=False)
-    db.commit()
+    if kind == ContentKind.BOOK.value:
+        rows = (
+            db.query(ContentItem.author, ContentItem.raw_data, ItemState.status)
+            .outerjoin(ItemState, ItemState.content_id == ContentItem.id)
+            .filter(ContentItem.kind == ContentKind.BOOK.value)
+            .all()
+        )
+        authors: set[str] = set()
+        categories: set[str] = set()
+        sources: set[str] = set()
+        by_status = {s: 0 for s in BOOK_READ_STATUSES}
+        for author_val, raw_data, st_val in rows:
+            if author_val:
+                authors.add(author_val)
+            if st_val in by_status:
+                by_status[st_val] += 1
+            raw = raw_data if isinstance(raw_data, dict) else {}
+            for s in raw.get("subjects") or []:
+                if s:
+                    categories.add(s)
+            if raw.get("source"):
+                sources.add(raw["source"])
 
-    # 清理磁盘文件：删除整个 media 目录后重建
-    media_dir = Path(settings.MEDIA_DIR)
-    if media_dir.is_dir():
-        shutil.rmtree(media_dir, ignore_errors=True)
-        media_dir.mkdir(parents=True, exist_ok=True)
+        retract_ev = aliased(ItemEvent)
+        total_annotations = (
+            db.query(func.count(ItemEvent.id))
+            .join(ContentItem, ContentItem.id == ItemEvent.content_id)
+            .filter(
+                ContentItem.kind == ContentKind.BOOK.value,
+                ItemEvent.type.in_(["highlight", "note"]),
+                ~exists().where(
+                    and_(retract_ev.target_id == ItemEvent.id, retract_ev.type == "retract")
+                ),
+            )
+            .scalar()
+            or 0
+        )
+        return {
+            "code": 0,
+            "data": {
+                "total_books": len(rows),
+                "by_status": by_status,
+                "total_annotations": total_annotations,
+                "authors": sorted(authors),
+                "categories": sorted(categories),
+                "sources": sorted(sources),
+            },
+            "message": "ok",
+        }
 
-    logger.info(f"Deleted all content: {deleted} items")
-    return {"code": 0, "data": {"deleted": deleted}, "message": f"已删除全部 {deleted} 条内容"}
-
-
-@router.post("/batch-delete")
-def batch_delete(body: ContentBatchDelete, db: Session = Depends(get_db)):
-    """批量删除内容（级联删除关联流水线）"""
-    content_ids = body.ids  # 保存，后续用于删除物理文件
-
-    # 找到关联的 pipeline_execution ids
-    execution_ids = [
-        eid for (eid,) in db.query(PipelineExecution.id)
-        .filter(PipelineExecution.content_id.in_(content_ids))
+    kind_counts = dict(
+        db.query(ContentItem.kind, func.count(ContentItem.id))
+        .filter(is_not_duplicate_clause())
+        .group_by(ContentItem.kind)
         .all()
-    ]
-    if execution_ids:
-        # 先删 pipeline_steps，再删 pipeline_executions
-        db.query(PipelineStep).filter(
-            PipelineStep.pipeline_id.in_(execution_ids)
-        ).delete(synchronize_session=False)
-        db.query(PipelineExecution).filter(
-            PipelineExecution.id.in_(execution_ids)
-        ).delete(synchronize_session=False)
-
-    # 删除关联的 MediaItem（bulk delete 不触发 ORM cascade）
-    db.query(MediaItem).filter(
-        MediaItem.content_id.in_(content_ids)
-    ).delete(synchronize_session=False)
-
-    deleted = (
-        db.query(ContentItem)
-        .filter(ContentItem.id.in_(content_ids))
-        .delete(synchronize_session=False)
     )
-    db.commit()
-
-    # 清理磁盘文件
-    media_base = Path(settings.MEDIA_DIR)
-    for content_id in content_ids:
-        # 删除 media/{content_id}/ 目录
-        media_dir = media_base / content_id
-        if media_dir.is_dir():
-            shutil.rmtree(media_dir, ignore_errors=True)
-
-        # 删除 media/audio/{content_id}/ 目录
-        audio_dir = media_base / "audio" / content_id
-        if audio_dir.is_dir():
-            shutil.rmtree(audio_dir, ignore_errors=True)
-
-    logger.info(f"Batch deleted {deleted} content items ({len(execution_ids)} pipelines)")
-    return {"code": 0, "data": {"deleted": deleted}, "message": "ok"}
-
-
-@router.post("/batch-read")
-def batch_mark_read(body: ContentBatchDelete, db: Session = Depends(get_db)):
-    """批量标记已读"""
-    updated = db.query(ContentItem).filter(
-        ContentItem.id.in_(body.ids),
-        (ContentItem.view_count == 0) | (ContentItem.view_count.is_(None)),
-    ).update({ContentItem.view_count: 1, ContentItem.last_viewed_at: utcnow()},
-             synchronize_session=False)
-    db.commit()
-    return {"code": 0, "data": {"updated": updated}, "message": "ok"}
-
-
-@router.post("/batch-unfavorite")
-def batch_unfavorite(body: ContentBatchDelete, db: Session = Depends(get_db)):
-    """批量取消收藏"""
-    now = utcnow()
-    updated = db.query(ContentItem).filter(
-        ContentItem.id.in_(body.ids),
-        ContentItem.is_favorited == True,
-    ).update({ContentItem.is_favorited: False, ContentItem.favorited_at: None, ContentItem.updated_at: now},
-             synchronize_session=False)
-    db.commit()
-    return {"code": 0, "data": {"updated": updated}, "message": "ok"}
-
-
-@router.post("/batch-favorite")
-async def batch_toggle_favorite(body: ContentBatchDelete, db: Session = Depends(get_db)):
-    """批量收藏"""
-    now = utcnow()
-    # 先查出之前未收藏的项（只有这些需要触发流水线）
-    newly_favorited = db.query(ContentItem).filter(
-        ContentItem.id.in_(body.ids),
-        ContentItem.is_favorited == False,
-    ).all()
-
-    # 批量更新收藏状态
-    updated = db.query(ContentItem).filter(
-        ContentItem.id.in_(body.ids)
-    ).update({ContentItem.is_favorited: True, ContentItem.favorited_at: now, ContentItem.updated_at: now},
-             synchronize_session=False)
-    db.commit()
-
-    # 对新收藏的内容触发媒体下载流水线
-    for item in newly_favorited:
-        db.refresh(item)
-        await _trigger_media_pipeline(item, db)
-
-    return {"code": 0, "data": {"updated": updated}, "message": "ok"}
-
-
-class MarkAllReadRequest(BaseModel):
-    source_id: str | None = None
-    status: str | None = None
-    has_video: bool | None = None
-    has_audio: bool | None = None
-    has_image: bool | None = None
-    q: str | None = None
-    date_from: str | None = None
-    date_to: str | None = None
-
-
-@router.post("/mark-all-read")
-def mark_all_read(body: MarkAllReadRequest, db: Session = Depends(get_db)):
-    """将筛选条件下的所有未读内容标记为已读"""
-    query = db.query(ContentItem).filter(
-        (ContentItem.view_count == 0) | (ContentItem.view_count.is_(None)),
-        ContentItem.duplicate_of_id.is_(None),
-        FEED_SCOPE,
-    )
-
-    if body.source_id:
-        ids = [s.strip() for s in body.source_id.split(",") if s.strip()]
-        if len(ids) == 1:
-            query = query.filter(ContentItem.source_id == ids[0])
-        elif ids:
-            query = query.filter(ContentItem.source_id.in_(ids))
-    if body.status:
-        query = query.filter(ContentItem.status == body.status)
-    if body.has_video is not None:
-        if body.has_video:
-            query = query.filter(
-                ContentItem.media_items.any(MediaItem.media_type == "video")
-            )
-        else:
-            query = query.filter(
-                ~ContentItem.media_items.any(MediaItem.media_type == "video")
-            )
-    if body.has_audio is not None:
-        if body.has_audio:
-            query = query.filter(
-                ContentItem.media_items.any(MediaItem.media_type == "audio")
-            )
-        else:
-            query = query.filter(
-                ~ContentItem.media_items.any(MediaItem.media_type == "audio")
-            )
-    if body.has_image is not None:
-        if body.has_image:
-            query = query.filter(
-                ContentItem.media_items.any(MediaItem.media_type == "image")
-            )
-        else:
-            query = query.filter(
-                ~ContentItem.media_items.any(MediaItem.media_type == "image")
-            )
-    if body.q:
-        query = query.filter(ContentItem.title.ilike(f"%{body.q}%"))
-    if body.date_from:
-        try:
-            dt = datetime.fromisoformat(body.date_from).replace(tzinfo=None)
-            query = query.filter(ContentItem.collected_at >= dt)
-        except ValueError:
-            pass
-    if body.date_to:
-        try:
-            dt = datetime.fromisoformat(body.date_to).replace(
-                hour=23, minute=59, second=59, tzinfo=None)
-            query = query.filter(ContentItem.collected_at <= dt)
-        except ValueError:
-            pass
-
-    updated = query.update(
-        {ContentItem.view_count: 1, ContentItem.last_viewed_at: utcnow()},
-        synchronize_session=False,
-    )
-    db.commit()
-    return {"code": 0, "data": {"updated": updated}, "message": f"已标记 {updated} 条为已读"}
+    return {
+        "code": 0,
+        "data": {
+            "by_kind": {k: kind_counts.get(k, 0) for k in KIND_SPECS},
+            "kinds": [
+                {"kind": k, "label": s.label, "in_feed": s.in_feed, "state_vocab": list(s.state_vocab)}
+                for k, s in KIND_SPECS.items()
+            ],
+        },
+        "message": "ok",
+    }
 
 
 @router.get("/stats")
 def content_stats(db: Session = Depends(get_db)):
-    """内容库统计：按状态分组 + 今日新增 + 已读/未读"""
-    # 计算今日边界（容器时区）
+    """通用信息流统计（按 `pipeline_status` + `item_states` + `item_links`）"""
     today_start, today_end = get_local_day_boundaries()
+    no_dup_feed = and_(is_not_duplicate_clause(), FEED_SCOPE)
 
     status_rows = (
-        db.query(ContentItem.status, func.count(ContentItem.id))
-        .filter(ContentItem.duplicate_of_id.is_(None), FEED_SCOPE)
-        .group_by(ContentItem.status).all()
+        db.query(ContentItem.pipeline_status, func.count(ContentItem.id))
+        .filter(no_dup_feed)
+        .group_by(ContentItem.pipeline_status)
+        .all()
     )
     status_counts = {r[0]: r[1] for r in status_rows}
+    total_feed = sum(status_counts.values())
 
-    # 今日新增计数（使用时区边界）
     today_count = (
         db.query(func.count(ContentItem.id))
         .filter(
-            ContentItem.duplicate_of_id.is_(None),
-            FEED_SCOPE,
+            no_dup_feed,
             ContentItem.collected_at >= today_start,
             ContentItem.collected_at < today_end,
         )
         .scalar()
+        or 0
     )
 
-    # 已读/未读统计
-    unread_count = (
-        db.query(func.count(ContentItem.id))
-        .filter(
-            ContentItem.duplicate_of_id.is_(None),
-            FEED_SCOPE,
-            (ContentItem.view_count == 0) | (ContentItem.view_count.is_(None)),
-        )
-        .scalar()
-    )
     read_count = (
         db.query(func.count(ContentItem.id))
-        .filter(
-            ContentItem.duplicate_of_id.is_(None),
-            FEED_SCOPE,
-            ContentItem.view_count > 0,
-        )
+        .join(ItemState, ItemState.content_id == ContentItem.id)
+        .filter(no_dup_feed, ItemState.status == "read")
         .scalar()
+        or 0
     )
+    unread_count = max(0, total_feed - read_count)
 
-    # 收藏统计
     favorited_count = (
         db.query(func.count(ContentItem.id))
-        .filter(
-            ContentItem.duplicate_of_id.is_(None),
-            FEED_SCOPE,
-            ContentItem.is_favorited == True,
-        )
+        .join(ItemState, ItemState.content_id == ContentItem.id)
+        .filter(no_dup_feed, ItemState.favorited_at.isnot(None))
         .scalar()
+        or 0
     )
-
-    # 重复内容统计
-    duplicate_count = (
+    lead_count = (
         db.query(func.count(ContentItem.id))
-        .filter(ContentItem.duplicate_of_id.isnot(None))
+        .join(ItemState, ItemState.content_id == ContentItem.id)
+        .filter(no_dup_feed, ItemState.lead_at.isnot(None))
         .scalar()
+        or 0
+    )
+    duplicate_count = (
+        db.query(func.count(ItemLink.from_id))
+        .filter(ItemLink.rel == "duplicate_of")
+        .scalar()
+        or 0
     )
 
     return {
         "code": 0,
         "data": {
-            "total": sum(status_counts.values()),
+            "total": total_feed,
             "today": today_count,
             "pending": status_counts.get("pending", 0),
             "processing": status_counts.get("processing", 0),
@@ -677,55 +1197,567 @@ def content_stats(db: Session = Depends(get_db)):
             "unread": unread_count,
             "read": read_count,
             "favorited": favorited_count,
+            "lead": lead_count,
             "duplicate": duplicate_count,
         },
         "message": "ok",
     }
 
 
-# ---- 用户提交内容 ----
+@router.get("/events")
+def list_events(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+    content_id: str | None = Query(None),
+    kind: str | None = Query(None),
+    type: str | None = Query(None, description="事件类型，逗号分隔，如 highlight,note"),
+    color: str | None = Query(None),
+    q: str | None = Query(None),
+    search: str | None = Query(None),
+    group_by_location: bool = Query(False),
+    sort_order: str = Query("desc"),
+    db: Session = Depends(get_db),
+):
+    """通用事件流查询（折叠 `retract` 与 `amend`；支撑跨书标注流、单书标注列表与行为回看）"""
+    retract_ev = aliased(ItemEvent)
+    query = (
+        db.query(ItemEvent, ContentItem)
+        .join(ContentItem, ContentItem.id == ItemEvent.content_id)
+        .filter(
+            ~ItemEvent.type.in_(["amend", "retract"]),
+            ~exists().where(
+                and_(retract_ev.target_id == ItemEvent.id, retract_ev.type == "retract")
+            ),
+        )
+    )
+
+    if content_id:
+        query = query.filter(ItemEvent.content_id == content_id)
+    if kind:
+        query = query.filter(ContentItem.kind == kind)
+    if type:
+        types = [t.strip() for t in type.split(",") if t.strip()]
+        if types:
+            query = query.filter(ItemEvent.type.in_(types))
+    if color:
+        query = query.filter(ItemEvent.meta["color"].astext == color)
+
+    kw = (q if q is not None else search) or None
+    if kw:
+        like = f"%{escape_like(kw.strip())}%"
+        query = query.filter(or_(ItemEvent.text.ilike(like), ItemEvent.note.ilike(like)))
+
+    total = query.count()
+    order_col = func.coalesce(ItemEvent.at, ItemEvent.created_at)
+    order_expr = asc(order_col) if (sort_order == "asc" or group_by_location) else desc(order_col)
+
+    if group_by_location:
+        rows = query.order_by(order_expr, ItemEvent.id.asc()).all()
+    else:
+        rows = (
+            query.order_by(order_expr, ItemEvent.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+            .all()
+        )
+
+    ev_ids = [ev.id for ev, _ in rows]
+    cids = list({c.id for _, c in rows})
+    assets_map = _batch_load_lightweight_assets(db, cids)
+
+    # 批量加载针对这批事件的未撤销 amend
+    amends_by_target: dict[str, list[ItemEvent]] = {}
+    if ev_ids:
+        amend_rows = (
+            db.query(ItemEvent)
+            .filter(
+                ItemEvent.target_id.in_(ev_ids),
+                ItemEvent.type == "amend",
+                ~exists().where(
+                    and_(retract_ev.target_id == ItemEvent.id, retract_ev.type == "retract")
+                ),
+            )
+            .order_by(ItemEvent.created_at.asc(), ItemEvent.id.asc())
+            .all()
+        )
+        for am in amend_rows:
+            amends_by_target.setdefault(am.target_id, []).append(am)
+
+    serialized = []
+    for ev, content in rows:
+        at_val = ev.at
+        text_val = ev.text
+        note_val = ev.note
+        loc_val = ev.location
+        meta = dict(ev.meta) if isinstance(ev.meta, dict) else {}
+        updated_at = ev.created_at
+        ev_type = ev.type
+
+        for am in amends_by_target.get(ev.id, []):
+            am_meta = am.meta if isinstance(am.meta, dict) else {}
+            if am.at is not None or "at" in am_meta:
+                at_val = am.at
+            if am.text is not None or "text" in am_meta:
+                text_val = am.text
+            if am.note is not None or "note" in am_meta:
+                note_val = am.note
+            if am.location is not None or "location" in am_meta:
+                loc_val = am.location
+            if am_meta.get("type"):
+                ev_type = str(am_meta["type"])
+            for k, v in am_meta.items():
+                if k not in ("at", "precision", "text", "note", "location", "type"):
+                    meta[k] = v
+            if am.created_at:
+                updated_at = am.created_at
+
+        _, _, cover_url = _derive_card_media_info(assets_map.get(content.id, []), content)
+        serialized.append(
+            {
+                "id": ev.id,
+                "content_id": content.id,
+                "kind": content.kind,
+                "item_title": content.title,
+                "book_title": content.title,
+                "book_author": content.author,
+                "cover_url": cover_url,
+                "type": ev_type,
+                "origin": ev.origin,
+                "at": at_val.isoformat() if at_val else None,
+                "precision": ev.precision,
+                "text": text_val,
+                "selected_text": text_val,
+                "note": note_val,
+                "location": loc_val,
+                "color": meta.get("color"),
+                "cfi_range": meta.get("cfi_range"),
+                "section_index": meta.get("section_index"),
+                "meta": meta,
+                "created_at": ev.created_at.isoformat() if ev.created_at else None,
+                "updated_at": updated_at.isoformat() if updated_at else None,
+            }
+        )
+
+    if group_by_location:
+        groups: dict[Optional[str], list] = {}
+        for item_d in serialized:
+            groups.setdefault(item_d["location"], []).append(item_d)
+        chapters = [
+            {"chapter": chap, "count": len(anns), "annotations": anns}
+            for chap, anns in groups.items()
+            if chap is not None
+        ]
+        if None in groups:
+            chapters.append({"chapter": None, "count": len(groups[None]), "annotations": groups[None]})
+        return {"code": 0, "data": {"chapters": chapters, "total": len(serialized)}, "message": "ok"}
+
+    return {
+        "code": 0,
+        "data": serialized,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "message": "ok",
+    }
+
+
+@router.get("/search")
+def search_content_endpoint(
+    q: str = Query(..., min_length=1, max_length=200),
+    kind: str | None = Query(None, description="逗号分隔 kind"),
+    source_id: str | None = Query(None),
+    favorites_only: bool = Query(False),
+    leads_only: bool = Query(False),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    """统一全文检索接口（跨标题、正文、作者、原数据及事件文字）"""
+    kinds = [k.strip() for k in kind.split(",") if k.strip()] if kind else None
+    res = search_items(
+        db,
+        q,
+        kinds=kinds,
+        source_id=source_id,
+        favorites_only=favorites_only,
+        leads_only=leads_only,
+        limit=page_size,
+        offset=(page - 1) * page_size,
+    )
+    return {
+        "code": 0,
+        "data": res["items"],
+        "total": res["total"],
+        "page": page,
+        "page_size": page_size,
+        "message": "ok",
+    }
+
+
+# ─── 无通用对应的领域辅助端点（D27） ─────────────────────────────────────────
+
+@router.get("/tmdb/search")
+def search_tmdb_endpoint(
+    q: str = Query(..., min_length=1),
+    year: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+):
+    api_key = get_tmdb_api_key(db)
+    if not api_key:
+        return error_response(400, "未配置 TMDb API Key，请在系统设置中填写")
+    try:
+        results = tmdb_search(api_key, q, year)
+    except httpx.HTTPError as e:
+        return error_response(502, f"TMDb 请求失败: {e}")
+    for r in results:
+        r["poster_url"] = f"{TMDB_IMAGE_BASE}/w185{r['poster_path']}" if r.get("poster_path") else None
+    return {"code": 0, "data": results, "message": "ok"}
+
+
+@router.post("/films")
+def create_film_item(body: FilmCreateRequest, db: Session = Depends(get_db)):
+    if not body.tmdb_id and not body.title:
+        return error_response(400, "需要 tmdb_id 或 title")
+    content, err = resolve_or_create_film(
+        db, tmdb_id=body.tmdb_id, kind=body.kind, title=body.title, year=body.year
+    )
+    if err or not content:
+        return error_response(400, err or "创建失败")
+
+    mark_data = {
+        k: v
+        for k, v in body.model_dump().items()
+        if k in ("status", "my_rating", "watched_at", "comment", "tags") and v is not None
+    }
+    if mark_data:
+        errors = apply_film_mark(db, content, mark_data, origin="manual")
+        if errors:
+            db.rollback()
+            return error_response(400, "; ".join(errors))
+    db.commit()
+    return {"code": 0, "data": _serialize_full_film(db, content), "message": "已添加"}
+
+
+@router.post("/films/enrich-missing")
+def enrich_missing_films(limit: int = Query(30, ge=1, le=200), db: Session = Depends(get_db)):
+    if not get_tmdb_api_key(db):
+        return error_response(400, "未配置 TMDb API Key，请在系统设置 · 影视资料库中填写")
+    targets = find_unenriched(db, limit)
+    results = []
+    for content in targets:
+        try:
+            changed, reason = enrich_film(db, content)
+        except Exception as e:  # noqa: BLE001
+            db.rollback()
+            changed, reason = False, str(e)
+        if not changed:
+            raw = dict(content.raw_data or {})
+            raw["enrich_failed"] = reason
+            content.raw_data = raw
+            db.commit()
+        results.append({"content_id": content.id, "title": content.title, "ok": changed, "reason": reason})
+    remaining = len(find_unenriched(db, 1000))
+    ok = sum(1 for r in results if r["ok"])
+    return {
+        "code": 0,
+        "data": {"processed": len(results), "ok": ok, "remaining": remaining, "results": results},
+        "message": f"补全 {ok}/{len(results)}，剩余 {remaining}",
+    }
+
+
+@router.post("/download-video")
+async def download_video_as_file(body: VideoDownloadCreateRequest, db: Session = Depends(get_db)):
+    """手动视频下载 —— 直接产出 `kind=file` 条目并经媒体下载流水线落地到 `assets`（DM §8.8, D22）"""
+    from app.services.pipeline.orchestrator import PipelineOrchestrator
+
+    url = (body.url or "").strip()
+    if not url:
+        return error_response(400, "URL is required")
+
+    source = (
+        db.get(SourceConfig, body.source_id)
+        if body.source_id
+        else _get_or_create_user_source(db, SourceType.USER_FILE.value, "独立文件")
+    )
+    if not source:
+        return error_response(404, "数据源不存在")
+
+    ext_id = hashlib.md5(url.encode("utf-8")).hexdigest()
+    content = (
+        db.query(ContentItem)
+        .filter(ContentItem.source_id == source.id, ContentItem.external_id == ext_id)
+        .first()
+    )
+    if content is None:
+        content = ContentItem(
+            id=uuid.uuid4().hex,
+            kind=ContentKind.FILE.value,
+            source_id=source.id,
+            title=body.title or f"视频文件: {url[:80]}",
+            external_id=ext_id,
+            url=url,
+            pipeline_status=PipelineItemStatus.PROCESSING.value,
+        )
+        db.add(content)
+        db.flush()
+
+    register_referenced_asset(
+        db,
+        content.id,
+        role="file",
+        source_url=url,
+        mime="video/mp4",
+    )
+    db.commit()
+
+    template = db.query(PipelineTemplate).filter(PipelineTemplate.name == "媒体下载").first()
+    if not template:
+        return error_response(500, "未找到媒体下载模板")
+
+    orchestrator = PipelineOrchestrator(db)
+    execution = orchestrator.trigger_for_content(
+        content=content,
+        template_override_id=template.id,
+        trigger=TriggerSource.MANUAL,
+    )
+    if not execution:
+        return error_response(500, "流水线创建失败")
+    await orchestrator.async_start_execution(execution.id)
+    return {
+        "code": 0,
+        "data": {"content_id": content.id, "pipeline_execution_id": execution.id},
+        "message": "视频下载任务已提交",
+    }
+
+
+# ─── 批量操作与提交 / 上传 ────────────────────────────────────────────────────
+
+@router.post("/delete-all")
+def delete_all_content(db: Session = Depends(get_db)):
+    """删除全部信息流内容（仅限 FEED_SCOPE，级联清理并回收无引用 blob）"""
+    feed_ids = [cid for (cid,) in db.query(ContentItem.id).filter(FEED_SCOPE).all()]
+    if not feed_ids:
+        return {"code": 0, "data": {"deleted": 0}, "message": "没有内容可删除"}
+    deleted = delete_items_with_blobs(db, feed_ids)
+    logger.info(f"Deleted all feed content: {deleted} items")
+    return {"code": 0, "data": {"deleted": deleted}, "message": f"已删除全部 {deleted} 条内容"}
+
+
+@router.post("/batch-delete")
+def batch_delete(body: ContentBatchDelete, db: Session = Depends(get_db)):
+    deleted = delete_items_with_blobs(db, body.ids)
+    logger.info(f"Batch deleted {deleted} content items")
+    return {"code": 0, "data": {"deleted": deleted}, "message": "ok"}
+
+
+@router.post("/batch-mark")
+async def batch_mark_items(body: BatchMarkRequest, db: Session = Depends(get_db)):
+    """统一批量标记接口（既支持按 `ids` 批量设表态，也支持影视按 `items` 定位/创建并标记）"""
+    if body.items is not None:
+        results = []
+        for entry in body.items:
+            content, err = resolve_or_create_film(
+                db,
+                content_id=entry.get("content_id"),
+                tmdb_id=str(entry["tmdb_id"]) if entry.get("tmdb_id") else None,
+                kind=entry.get("kind"),
+                title=entry.get("title"),
+                year=int(entry["year"]) if entry.get("year") else None,
+            )
+            if err or not content:
+                results.append({"ok": False, "error": err or "定位失败", "input": entry})
+                continue
+            errors = apply_film_mark(db, content, entry, origin=body.origin)
+            if errors:
+                db.rollback()
+                results.append({"ok": False, "error": "; ".join(errors), "content_id": content.id})
+                continue
+            db.commit()
+            st = db.get(ItemState, content.id)
+            results.append(
+                {
+                    "ok": True,
+                    "content_id": content.id,
+                    "title": content.title,
+                    "status": st.status if st else "unmarked",
+                }
+            )
+        ok = sum(1 for r in results if r["ok"])
+        return {"code": 0, "data": results, "message": f"已处理 {ok}/{len(results)}"}
+
+    ids = body.ids or []
+    items = db.query(ContentItem).filter(ContentItem.id.in_(ids)).all() if ids else []
+    updated = 0
+    promoted_docs: list[ContentItem] = []
+    for item in items:
+        changed = False
+        if body.status is not None:
+            if set_attitude(db, item, "status", body.status, origin=body.origin):
+                changed = True
+        if body.favorite is not None:
+            if set_attitude(db, item, "favorite", body.favorite, origin=body.origin):
+                changed = True
+            if body.favorite and body.origin == "manual":
+                doc = ensure_promotion_skeleton(db, item)
+                if doc:
+                    promoted_docs.append(doc)
+        if body.lead is not None:
+            if set_attitude(db, item, "lead", body.lead, origin=body.origin):
+                changed = True
+        if body.tags is not None:
+            if set_attitude(db, item, "tags", body.tags, origin=body.origin):
+                changed = True
+        if changed:
+            updated += 1
+    db.commit()
+
+    for doc in promoted_docs:
+        if doc.pipeline_status != PipelineItemStatus.READY.value:
+            try:
+                from app.tasks.procrastinate_app import async_defer
+                from app.tasks.promotion_tasks import run_post_promotion
+
+                await async_defer(run_post_promotion, doc_id=doc.id)
+            except Exception as e:
+                logger.warning(f"[batch-mark] defer promotion failed for {doc.id}: {e}")
+
+    return {"code": 0, "data": {"updated": updated}, "message": "ok"}
+
+
+@router.post("/batch-read")
+def batch_mark_read(body: ContentBatchDelete, db: Session = Depends(get_db)):
+    items = db.query(ContentItem).filter(ContentItem.id.in_(body.ids)).all()
+    updated = 0
+    for item in items:
+        kspec = get_kind_spec(item.kind)
+        if kspec and "read" in kspec.state_vocab:
+            if set_attitude(db, item, "status", "read", origin="manual") is not None:
+                updated += 1
+    db.commit()
+    return {"code": 0, "data": {"updated": updated}, "message": "ok"}
+
+
+@router.post("/batch-unfavorite")
+def batch_unfavorite(body: ContentBatchDelete, db: Session = Depends(get_db)):
+    items = db.query(ContentItem).filter(ContentItem.id.in_(body.ids)).all()
+    updated = 0
+    for item in items:
+        if set_attitude(db, item, "favorite", False, origin="manual") is not None:
+            updated += 1
+    db.commit()
+    return {"code": 0, "data": {"updated": updated}, "message": "ok"}
+
+
+@router.post("/batch-favorite")
+async def batch_toggle_favorite(body: ContentBatchDelete, db: Session = Depends(get_db)):
+    items = db.query(ContentItem).filter(ContentItem.id.in_(body.ids)).all()
+    updated = 0
+    for item in items:
+        if set_attitude(db, item, "favorite", True, origin="manual") is not None:
+            updated += 1
+        await _defer_promotion_if_needed(db, item, "manual")
+    db.commit()
+    return {"code": 0, "data": {"updated": updated}, "message": "ok"}
+
+
+@router.post("/mark-all-read")
+def mark_all_read(body: MarkAllReadRequest, db: Session = Depends(get_db)):
+    query = (
+        db.query(ContentItem)
+        .outerjoin(ItemState, ItemState.content_id == ContentItem.id)
+        .filter(
+            FEED_SCOPE,
+            is_not_duplicate_clause(),
+            or_(ItemState.content_id.is_(None), ItemState.status.is_(None), ItemState.status != "read"),
+        )
+    )
+
+    if body.source_id:
+        ids = [s.strip() for s in body.source_id.split(",") if s.strip()]
+        query = query.filter(ContentItem.source_id.in_(ids))
+    p_st = body.pipeline_status or body.status
+    if p_st:
+        query = query.filter(ContentItem.pipeline_status == p_st)
+    if body.has_video is not None:
+        cond = exists().where(and_(Asset.content_id == ContentItem.id, Asset.mime.ilike("video/%")))
+        query = query.filter(cond if body.has_video else ~cond)
+    if body.has_audio is not None:
+        cond = exists().where(and_(Asset.content_id == ContentItem.id, Asset.mime.ilike("audio/%")))
+        query = query.filter(cond if body.has_audio else ~cond)
+    if body.has_image is not None:
+        cond = exists().where(and_(Asset.content_id == ContentItem.id, Asset.mime.ilike("image/%")))
+        query = query.filter(cond if body.has_image else ~cond)
+    if body.q:
+        query = apply_search_filter(query, body.q, kinds=list(in_feed_kinds()), hide_promoted_post=False)
+    if body.date_from:
+        dt = _parse_iso_naive(body.date_from)
+        if dt:
+            query = query.filter(ContentItem.collected_at >= dt)
+    if body.date_to:
+        dt = _parse_iso_naive(body.date_to)
+        if dt:
+            query = query.filter(ContentItem.collected_at <= dt.replace(hour=23, minute=59, second=59))
+
+    targets = query.all()
+    updated = 0
+    for item in targets:
+        kspec = get_kind_spec(item.kind)
+        if kspec and "read" in kspec.state_vocab:
+            if set_attitude(db, item, "status", "read", origin="manual") is not None:
+                updated += 1
+    db.commit()
+    return {"code": 0, "data": {"updated": updated}, "message": f"已标记 {updated} 条为已读"}
+
 
 @router.post("/submit")
 async def submit_content(body: ContentSubmit, db: Session = Depends(get_db)):
-    """用户主动提交文本内容到 USER 分类数据源"""
+    """用户主动提交文本内容（默认产出 `note` 条目并初始化 `inbox` 状态）"""
     from app.services.pipeline.orchestrator import PipelineOrchestrator
 
-    # 校验源存在且为 USER 分类
-    source = db.get(SourceConfig, body.source_id)
+    source = (
+        db.get(SourceConfig, body.source_id)
+        if body.source_id
+        else _get_or_create_user_source(db, SourceType.USER_NOTE.value, "随手备忘")
+    )
     if not source:
         return error_response(404, "数据源不存在")
     if get_source_category(source.source_type) != SourceCategory.USER:
         return error_response(400, "只能向用户数据类型的源提交内容")
 
-    # 生成 external_id
-    hash_input = f"{body.title}:{body.content or ''}:{utcnow().isoformat()}"
-    external_id = hashlib.md5(hash_input.encode()).hexdigest()
+    text_body = (body.content or "").strip()
+    title = (body.title or "").strip()
+    if not title:
+        first_line = text_body.splitlines()[0].strip() if text_body else "无标题备忘"
+        title = first_line[:80] or "无标题备忘"
 
-    # 构建 raw_data
-    raw_data = {
-        "title": body.title,
-        "content": body.content,
-        "url": body.url,
-        "submitted_at": utcnow().isoformat(),
-    }
+    target_kind = body.kind if (body.kind and body.kind in KIND_SPECS) else ContentKind.NOTE.value
+    hash_input = f"{title}:{text_body}:{utcnow().isoformat()}"
+    external_id = hashlib.md5(hash_input.encode("utf-8")).hexdigest()
 
     content = ContentItem(
-        kind=ContentKind.NOTE.value,   # 用户提交的就是笔记，不随目标数据源类型变化
+        id=uuid.uuid4().hex,
+        kind=target_kind,
         source_id=source.id,
-        title=body.title,
+        title=title,
         external_id=external_id,
         url=body.url,
-        raw_data=raw_data,
-        processed_content=body.content,
-        status=ContentStatus.PENDING.value,
+        raw_data={
+            "title": title,
+            "content": text_body,
+            "url": body.url,
+            "submitted_at": utcnow().isoformat(),
+        },
+        body=text_body or None,
+        pipeline_status=PipelineItemStatus.PENDING.value,
     )
     db.add(content)
     db.flush()
 
-    # 确定模板: 参数指定 > 源绑定
+    if target_kind == ContentKind.NOTE.value:
+        set_attitude(db, content, "status", "inbox", origin="manual")
+
     template_id = body.pipeline_template_id or source.pipeline_template_id
     execution_id = None
-
     if template_id:
         orchestrator = PipelineOrchestrator(db)
         try:
@@ -735,20 +1767,21 @@ async def submit_content(body: ContentSubmit, db: Session = Depends(get_db)):
                 trigger=TriggerSource.MANUAL,
             )
             if execution:
-                content.status = ContentStatus.PROCESSING.value
+                content.pipeline_status = PipelineItemStatus.PROCESSING.value
                 db.commit()
                 await orchestrator.async_start_execution(execution.id)
                 execution_id = execution.id
             else:
+                content.pipeline_status = PipelineItemStatus.READY.value
                 db.commit()
         except Exception as e:
+            content.pipeline_status = PipelineItemStatus.READY.value
             db.commit()
             logger.exception(f"Submit content pipeline trigger failed: {e}")
     else:
-        content.status = ContentStatus.READY.value
+        content.pipeline_status = PipelineItemStatus.READY.value
         db.commit()
 
-    logger.info(f"Content submitted: {content.id} (source={source.name})")
     return {
         "code": 0,
         "data": ContentSubmitResponse(
@@ -762,85 +1795,56 @@ async def submit_content(body: ContentSubmit, db: Session = Depends(get_db)):
 @router.post("/upload")
 async def upload_content(
     file: UploadFile = File(...),
-    source_id: str = Form(...),
+    source_id: str = Form(None),
     title: str = Form(None),
     pipeline_template_id: str = Form(None),
     db: Session = Depends(get_db),
 ):
-    """用户上传文件到 file.upload 类型数据源"""
+    """用户上传文件 —— 创建 `kind=file` 条目并经 `blob_store` 按 5MB 阈值分流落地到 `assets`"""
     from app.services.pipeline.orchestrator import PipelineOrchestrator
 
-    # 校验源存在且为 file.upload 类型
-    source = db.get(SourceConfig, source_id)
-    if not source:
-        return error_response(404, "数据源不存在")
-    if source.source_type != "file.upload":
-        return error_response(400, "文件上传需要 file.upload 类型的数据源")
+    if source_id:
+        source = db.get(SourceConfig, source_id)
+        if not source:
+            return error_response(404, "数据源不存在")
+    else:
+        source = _get_or_create_user_source(db, SourceType.USER_FILE.value, "独立文件")
 
-    # 生成 content ID 和保存路径
+    filename = Path(file.filename or "unnamed").name
+    file_bytes = await file.read()
+    file_size = len(file_bytes)
+    mime_type = mimetypes.guess_type(filename)[0] or file.content_type or "application/octet-stream"
+    external_id = hashlib.md5(f"{filename}:{file_size}:{utcnow().isoformat()}".encode("utf-8")).hexdigest()
+
     content_id = uuid.uuid4().hex
-    upload_dir = Path(settings.DATA_DIR) / "uploads" / content_id
-    upload_dir.mkdir(parents=True, exist_ok=True)
-
-    filename = Path(file.filename or "unnamed").name  # 提取纯文件名，防止路径穿越
-    file_path = upload_dir / filename
-
-    # 保存文件
-    file_content = await file.read()
-    file_path.write_bytes(file_content)
-    file_size = len(file_content)
-
-    # 确定 MIME 类型
-    mime_type, _ = mimetypes.guess_type(filename)
-    mime_type = mime_type or "application/octet-stream"
-
-    # 生成 external_id
-    external_id = hashlib.md5(f"{filename}:{file_size}:{utcnow().isoformat()}".encode()).hexdigest()
-
-    # 构建 raw_data
-    raw_data = {
-        "file_path": str(file_path),
-        "filename": filename,
-        "file_size": file_size,
-        "mime_type": mime_type,
-    }
-
     content = ContentItem(
-        kind=ContentKind.FILE.value,
         id=content_id,
+        kind=ContentKind.FILE.value,
         source_id=source.id,
         title=title or filename,
         external_id=external_id,
-        raw_data=raw_data,
-        status=ContentStatus.PENDING.value,
+        raw_data={
+            "filename": filename,
+            "file_size": file_size,
+            "mime_type": mime_type,
+        },
+        pipeline_status=PipelineItemStatus.PENDING.value,
     )
     db.add(content)
     db.flush()
 
-    # 创建 MediaItem (根据 MIME 前缀)
-    media_type_map = {"image": "image", "video": "video", "audio": "audio"}
-    media_type_prefix = mime_type.split("/")[0]
-    media_type = media_type_map.get(media_type_prefix)
-    if media_type:
-        media_item = MediaItem(
-            content_id=content_id,
-            media_type=media_type,
-            original_url=str(file_path),
-            local_path=str(file_path),
-            filename=filename,
-            status="downloaded",
-            metadata_json={
-                "file_size": file_size,
-                "mime_type": mime_type,
-            },
-        )
-        db.add(media_item)
-        db.flush()
+    asset = create_landed_asset(
+        db,
+        content_id,
+        role="file",
+        raw_bytes=file_bytes,
+        mime=mime_type,
+        filename=filename,
+        meta={"file_size": file_size, "mime_type": mime_type},
+    )
 
-    # Pipeline 触发
     template_id = pipeline_template_id or source.pipeline_template_id
     execution_id = None
-
     if template_id:
         orchestrator = PipelineOrchestrator(db)
         try:
@@ -850,20 +1854,21 @@ async def upload_content(
                 trigger=TriggerSource.MANUAL,
             )
             if execution:
-                content.status = ContentStatus.PROCESSING.value
+                content.pipeline_status = PipelineItemStatus.PROCESSING.value
                 db.commit()
                 await orchestrator.async_start_execution(execution.id)
                 execution_id = execution.id
             else:
+                content.pipeline_status = PipelineItemStatus.READY.value
                 db.commit()
         except Exception as e:
+            content.pipeline_status = PipelineItemStatus.READY.value
             db.commit()
             logger.exception(f"Upload content pipeline trigger failed: {e}")
     else:
-        content.status = ContentStatus.READY.value
+        content.pipeline_status = PipelineItemStatus.READY.value
         db.commit()
 
-    logger.info(f"File uploaded: {content_id} ({filename}, {file_size} bytes)")
     return {
         "code": 0,
         "data": {
@@ -871,95 +1876,727 @@ async def upload_content(
                 content_id=content_id,
                 pipeline_execution_id=execution_id,
             ).model_dump(),
-            "file_path": str(file_path),
+            "asset_id": asset.id,
+            "asset_url": f"/api/assets/{asset.id}",
         },
         "message": "文件上传成功",
     }
 
 
-# ---- 单个内容操作（参数路径必须在字面路径之后） ----
+# ─── 单条内容详情、标记、事件更正与领域动作（参数路径在全部字面路径之后） ────
+
+def _serialize_full_film(db: Session, content: ContentItem) -> dict:
+    st = db.get(ItemState, content.id)
+    events = db.query(ItemEvent).filter(ItemEvent.content_id == content.id).all()
+    poster_row = (
+        db.query(Asset.id)
+        .filter(Asset.content_id == content.id, Asset.role == "poster", Asset.state == "landed")
+        .first()
+    )
+    return serialize_film(
+        content,
+        state=st,
+        events=events,
+        poster_asset_id=poster_row[0] if poster_row else None,
+        brief=False,
+        emby_conn=get_emby_connection(db),
+    )
+
 
 @router.get("/{content_id}")
 def get_content(content_id: str, db: Session = Depends(get_db)):
-    """获取内容详情（含三层内容）"""
-    item = db.query(ContentItem).options(
-        noload(ContentItem.media_items)
-    ).filter(ContentItem.id == content_id).first()
-
+    """获取单条内容完整详情（通用响应 + 影视/图书专属展开）"""
+    item = db.get(ContentItem, content_id)
     if not item:
         return error_response(404, "Content not found")
 
-    # 手动查询 media_items，避免 lazy loading
-    media_items = db.query(MediaItem).filter(MediaItem.content_id == content_id).all()
+    if item.kind == ContentKind.FILM.value:
+        film_data = _serialize_full_film(db, item)
+        film_data["assets"] = _batch_load_lightweight_assets(db, [content_id]).get(content_id, [])
+        film_data["state"] = _serialize_state(db.get(ItemState, content_id))
+        return {"code": 0, "data": film_data, "message": "ok"}
 
-    data = ContentDetailResponse.model_validate(item).model_dump(exclude={"media_items"})
-    source = db.get(SourceConfig, item.source_id)
+    st = db.get(ItemState, content_id)
+    item_assets = _batch_load_lightweight_assets(db, [content_id]).get(content_id, [])
+    ctype, has_thumb, cover_url = _derive_card_media_info(item_assets, item)
+
+    data = ContentDetailResponse.model_validate(item).model_dump(exclude={"assets", "state"})
+    source = db.get(SourceConfig, item.source_id) if item.source_id else None
     data["source_name"] = source.name if source else None
-    data["media_items"] = _build_media_summaries(media_items)
+    data["state"] = _serialize_state(st)
+    data["is_favorited"] = bool(st and st.favorited_at is not None)
+    data["favorited_at"] = st.favorited_at.isoformat() if (st and st.favorited_at) else None
+    data["is_lead"] = bool(st and st.lead_at is not None)
+    data["lead_at"] = st.lead_at.isoformat() if (st and st.lead_at) else None
+    data["is_unread"] = not bool(st and st.status == "read")
+    data["user_note"] = st.note if st else None
+    data["assets"] = item_assets
+    data["content_type"] = ctype
+    data["has_thumbnail"] = has_thumb
+    data["cover_url"] = cover_url
     data["reading_time_min"] = _estimate_reading_time(item)
-    data["title_hash"] = item.title_hash
+    data.update(_extract_summary_fields(item))
+    if st and st.tags:
+        data["tags"] = list(dict.fromkeys([*(data.get("tags") or []), *st.tags]))
 
-    # 重复来源列表（双向：原件看重复项，重复项看原件+兄弟）
+    promoted_doc = find_promoted_doc(db, content_id)
+    data["promoted_doc_id"] = promoted_doc.id if promoted_doc else None
+
+    derived_link = (
+        db.query(ItemLink)
+        .filter(ItemLink.from_id == content_id, ItemLink.rel == "derived_from")
+        .first()
+    )
+    data["derived_from_id"] = derived_link.to_id if derived_link else None
+
+    # 图书详情扩展块（兼容书架详情视图）
+    if item.kind == ContentKind.BOOK.value:
+        raw = item.raw_data if isinstance(item.raw_data, dict) else {}
+        pos_extra = (st.extra or {}).get("position") if (st and isinstance(st.extra, dict)) else {}
+        if not isinstance(pos_extra, dict):
+            pos_extra = {}
+        data.update(
+            {
+                "content_id": item.id,
+                "format": raw.get("format", "epub"),
+                "file_size": raw.get("file_size"),
+                "language": raw.get("language"),
+                "publisher": raw.get("publisher"),
+                "description": raw.get("description") or item.body,
+                "isbn": raw.get("isbn"),
+                "subjects": raw.get("subjects") or [],
+                "publish_date": raw.get("publish_date"),
+                "series": raw.get("series"),
+                "page_count": raw.get("page_count"),
+                "metadata_source": raw.get("metadata_source"),
+                "toc": raw.get("toc") or [],
+                "source": raw.get("source"),
+                "progress": {
+                    "cfi": pos_extra.get("cfi"),
+                    "progress": float(st.progress or 0) if st else float(raw.get("reading_progress") or 0),
+                    "section_index": pos_extra.get("section_index", 0),
+                    "section_title": pos_extra.get("section_title"),
+                    "updated_at": st.updated_at.isoformat() if (st and st.updated_at) else None,
+                },
+            }
+        )
+
+    # 重复来源双向展开
     related_items = []
-    if item.duplicate_of_id:
-        # 当前是重复项 → 查原件 + 其他兄弟
-        original = db.get(ContentItem, item.duplicate_of_id)
+    my_dup_link = (
+        db.query(ItemLink)
+        .filter(ItemLink.from_id == content_id, ItemLink.rel == "duplicate_of")
+        .first()
+    )
+    if my_dup_link:
+        original = db.get(ContentItem, my_dup_link.to_id)
         if original:
-            orig_source = db.get(SourceConfig, original.source_id)
-            dist = hamming_distance(item.title_hash, original.title_hash) if item.title_hash is not None and original.title_hash is not None else None
-            related_items.append({
-                "id": original.id,
-                "title": original.title,
-                "url": original.url,
-                "source_name": orig_source.name if orig_source else None,
-                "collected_at": original.collected_at.isoformat() if original.collected_at else None,
-                "is_original": True,
-                "title_hash": original.title_hash,
-                "hamming_distance": dist,
-            })
-        siblings = db.query(ContentItem).filter(
-            ContentItem.duplicate_of_id == item.duplicate_of_id,
-            ContentItem.id != content_id,
-        ).all()
-        for sib in siblings:
-            s = db.get(SourceConfig, sib.source_id)
-            dist = hamming_distance(item.title_hash, sib.title_hash) if item.title_hash is not None and sib.title_hash is not None else None
-            related_items.append({
-                "id": sib.id,
-                "title": sib.title,
-                "url": sib.url,
-                "source_name": s.name if s else None,
-                "collected_at": sib.collected_at.isoformat() if sib.collected_at else None,
-                "is_original": False,
-                "title_hash": sib.title_hash,
-                "hamming_distance": dist,
-            })
+            orig_src = db.get(SourceConfig, original.source_id) if original.source_id else None
+            dist = (
+                hamming_distance(item.title_hash, original.title_hash)
+                if item.title_hash is not None and original.title_hash is not None
+                else None
+            )
+            related_items.append(
+                {
+                    "id": original.id,
+                    "title": original.title,
+                    "url": original.url,
+                    "source_name": orig_src.name if orig_src else None,
+                    "collected_at": original.collected_at.isoformat() if original.collected_at else None,
+                    "is_original": True,
+                    "title_hash": original.title_hash,
+                    "hamming_distance": dist,
+                }
+            )
+        sib_ids = [
+            fid
+            for (fid,) in db.query(ItemLink.from_id)
+            .filter(
+                ItemLink.to_id == my_dup_link.to_id,
+                ItemLink.rel == "duplicate_of",
+                ItemLink.from_id != content_id,
+            )
+            .all()
+        ]
+        for sib in (db.query(ContentItem).filter(ContentItem.id.in_(sib_ids)).all() if sib_ids else []):
+            s = db.get(SourceConfig, sib.source_id) if sib.source_id else None
+            dist = (
+                hamming_distance(item.title_hash, sib.title_hash)
+                if item.title_hash is not None and sib.title_hash is not None
+                else None
+            )
+            related_items.append(
+                {
+                    "id": sib.id,
+                    "title": sib.title,
+                    "url": sib.url,
+                    "source_name": s.name if s else None,
+                    "collected_at": sib.collected_at.isoformat() if sib.collected_at else None,
+                    "is_original": False,
+                    "title_hash": sib.title_hash,
+                    "hamming_distance": dist,
+                }
+            )
     else:
-        # 当前是原件 → 查所有重复项
-        duplicates = db.query(ContentItem).filter(
-            ContentItem.duplicate_of_id == content_id,
-        ).all()
-        for dup in duplicates:
-            dup_source = db.get(SourceConfig, dup.source_id)
-            dist = hamming_distance(item.title_hash, dup.title_hash) if item.title_hash is not None and dup.title_hash is not None else None
-            related_items.append({
-                "id": dup.id,
-                "title": dup.title,
-                "url": dup.url,
-                "source_name": dup_source.name if dup_source else None,
-                "collected_at": dup.collected_at.isoformat() if dup.collected_at else None,
-                "is_original": False,
-                "title_hash": dup.title_hash,
-                "hamming_distance": dist,
-            })
+        dup_ids = [
+            fid
+            for (fid,) in db.query(ItemLink.from_id)
+            .filter(ItemLink.to_id == content_id, ItemLink.rel == "duplicate_of")
+            .all()
+        ]
+        for dup in (db.query(ContentItem).filter(ContentItem.id.in_(dup_ids)).all() if dup_ids else []):
+            dup_src = db.get(SourceConfig, dup.source_id) if dup.source_id else None
+            dist = (
+                hamming_distance(item.title_hash, dup.title_hash)
+                if item.title_hash is not None and dup.title_hash is not None
+                else None
+            )
+            related_items.append(
+                {
+                    "id": dup.id,
+                    "title": dup.title,
+                    "url": dup.url,
+                    "source_name": dup_src.name if dup_src else None,
+                    "collected_at": dup.collected_at.isoformat() if dup.collected_at else None,
+                    "is_original": False,
+                    "title_hash": dup.title_hash,
+                    "hamming_distance": dist,
+                }
+            )
     data["duplicates"] = related_items
 
     return {"code": 0, "data": data, "message": "ok"}
 
 
+@router.delete("/{content_id}")
+def delete_single_content(content_id: str, db: Session = Depends(get_db)):
+    item = db.get(ContentItem, content_id)
+    if not item:
+        return error_response(404, "Content not found")
+    deleted = delete_items_with_blobs(db, [content_id])
+    return {"code": 0, "data": {"deleted": deleted}, "message": "已删除"}
+
+
+@router.post("/{content_id}/mark")
+async def mark_content_item(
+    content_id: str,
+    body: UnifiedMarkRequest,
+    db: Session = Depends(get_db),
+):
+    """统一表态、观测与发生类事件写入接口（DM §4.1, D13–D17, D27）"""
+    item = db.get(ContentItem, content_id)
+    if not item:
+        return error_response(404, "Content not found")
+
+    raw_payload = body.model_dump(exclude_unset=True)
+    origin = body.origin or "manual"
+
+    try:
+        # 1. 影视专属复合标记（status / my_rating / watched_at / comment / rewatch / tags）
+        film_keys = {"my_rating", "watched_at", "comment", "rewatch"}
+        if item.kind == ContentKind.FILM.value and (
+            film_keys & set(raw_payload) or "status" in raw_payload or "tags" in raw_payload
+        ):
+            errors = apply_film_mark(db, item, raw_payload, origin=origin)
+            if errors:
+                db.rollback()
+                return error_response(400, "; ".join(errors))
+            for k in ("status", "tags"):
+                raw_payload.pop(k, None)
+
+        # 2. 通用表态字段写入（全部走 set_attitude 事件 -> 投影）
+        for field in ATTITUDE_FIELDS:
+            if field in raw_payload:
+                set_attitude(db, item, field, raw_payload[field], origin=origin)
+
+        # 3. 通用观测值更新（播放/阅读进度，不写事件）
+        if any(k in raw_payload for k in ("progress", "position", "extra")):
+            update_observation(
+                db,
+                content_id,
+                progress=body.progress,
+                position=body.position,
+                extra_patch=body.extra,
+            )
+            # 播放进度保存若为首次播放，可伴随记录轻量观测时间
+            if body.position is not None and isinstance(body.position, (int, float)) and body.position > 0:
+                update_observation(
+                    db,
+                    content_id,
+                    extra_patch={"last_played_at": utcnow().isoformat()},
+                )
+
+        # 4. 发生类事件追加（highlight / note / played / opened / finished / judged / watched）
+        created_event = None
+        if body.event is not None:
+            ev_p = body.event
+            if ev_p.type not in OCCURRENCE_EVENT_TYPES:
+                return error_response(400, f"未知发生类事件类型: {ev_p.type}")
+            kspec = get_kind_spec(item.kind)
+            if kspec and kspec.record_types and ev_p.type not in kspec.record_types:
+                return error_response(400, f"kind={item.kind} 不支持事件类型 {ev_p.type}")
+            created_event = append_event(
+                db,
+                content_id,
+                ev_p.type,
+                origin=origin,
+                at=_parse_iso_naive(ev_p.at) or utcnow(),
+                precision=ev_p.precision,
+                text=ev_p.text,
+                note=ev_p.note,
+                location=ev_p.location,
+                meta=ev_p.meta,
+            )
+
+        db.commit()
+    except ValueError as e:
+        db.rollback()
+        return error_response(400, str(e))
+
+    # 5. 手动收藏 post -> doc 晋升
+    promoted_doc = None
+    if raw_payload.get("favorite") is True:
+        promoted_doc = await _defer_promotion_if_needed(db, item, origin)
+
+    if item.kind == ContentKind.FILM.value:
+        return {"code": 0, "data": _serialize_full_film(db, item), "message": "已保存"}
+
+    st = db.get(ItemState, content_id)
+    resp_data: dict[str, Any] = {
+        "content_id": content_id,
+        "state": _serialize_state(st),
+        "is_favorited": bool(st and st.favorited_at is not None),
+        "promoted_doc_id": promoted_doc.id if promoted_doc else (
+            d.id if (d := find_promoted_doc(db, content_id)) else None
+        ),
+    }
+    if created_event is not None:
+        resp_data["event"] = {
+            "id": created_event.id,
+            "type": created_event.type,
+            "text": created_event.text,
+            "selected_text": created_event.text,
+            "note": created_event.note,
+            "location": created_event.location,
+            "color": (created_event.meta or {}).get("color"),
+            "cfi_range": (created_event.meta or {}).get("cfi_range"),
+            "section_index": (created_event.meta or {}).get("section_index"),
+            "created_at": created_event.created_at.isoformat() if created_event.created_at else None,
+        }
+    return {"code": 0, "data": resp_data, "message": "已保存"}
+
+
+@router.patch("/{content_id}/events/{event_id}")
+def amend_content_event(
+    content_id: str,
+    event_id: str,
+    body: EventAmendRequest,
+    db: Session = Depends(get_db),
+):
+    """通过追加 `amend` 事件更正已有事件（观看记录编辑、书摘想法/颜色修改等，绝不原地 UPDATE）"""
+    item = db.get(ContentItem, content_id)
+    if not item:
+        return error_response(404, "Content not found")
+    target = db.get(ItemEvent, event_id)
+    if not target or target.content_id != content_id:
+        return error_response(404, "目标事件不存在")
+
+    raw_body = body.model_dump(exclude_unset=True)
+    origin = body.origin or "manual"
+
+    if target.type == "watched":
+        all_evs = db.query(ItemEvent).filter(ItemEvent.content_id == content_id).all()
+        cur_eff = next((e for e in resolve_effective_events(all_evs) if e.id == event_id), None)
+        if not cur_eff:
+            return error_response(404, "该观看记录已被撤销")
+        parsed, errors = parse_watch_event_fields(raw_body, item, existing=cur_eff)
+        if errors:
+            return error_response(400, "; ".join(errors))
+        amend_event(
+            db,
+            event_id,
+            origin=origin,
+            at=parsed["at"],
+            precision=parsed["precision"],
+            note=parsed["note"],
+            meta={
+                **parsed["meta"],
+                "at": parsed["at"].isoformat() if parsed["at"] else None,
+                "precision": parsed["precision"],
+                "note": parsed["note"],
+            },
+        )
+        db.commit()
+        return {"code": 0, "data": _serialize_full_film(db, item), "message": "已保存"}
+
+    all_evs = db.query(ItemEvent).filter(ItemEvent.content_id == content_id).all()
+    cur_eff = next((e for e in resolve_effective_events(all_evs) if e.id == event_id), None)
+    if not cur_eff:
+        return error_response(404, "该事件已被撤销")
+
+    new_meta = dict(cur_eff.meta)
+    if body.meta:
+        new_meta.update(body.meta)
+    if "color" in raw_body:
+        new_meta["color"] = body.color
+    if "type" in raw_body and body.type:
+        new_meta["type"] = body.type
+
+    new_text = body.text if "text" in raw_body else (body.selected_text if "selected_text" in raw_body else cur_eff.text)
+    new_note = body.note if "note" in raw_body else (body.comment if "comment" in raw_body else cur_eff.note)
+    new_loc = body.location if "location" in raw_body else cur_eff.location
+    new_at = _parse_iso_naive(body.at) if "at" in raw_body else cur_eff.at
+
+    if "text" in raw_body or "selected_text" in raw_body:
+        new_meta["text"] = new_text
+    if "note" in raw_body or "comment" in raw_body:
+        new_meta["note"] = new_note
+    if "location" in raw_body:
+        new_meta["location"] = new_loc
+
+    amend_event(
+        db,
+        event_id,
+        origin=origin,
+        at=new_at,
+        precision=body.precision if "precision" in raw_body else cur_eff.precision,
+        text=new_text,
+        note=new_note,
+        location=new_loc,
+        meta=new_meta,
+    )
+    db.commit()
+    return {
+        "code": 0,
+        "data": {
+            "id": event_id,
+            "type": new_meta.get("type", target.type),
+            "text": new_text,
+            "selected_text": new_text,
+            "note": new_note,
+            "location": new_loc,
+            "color": new_meta.get("color"),
+            "meta": new_meta,
+        },
+        "message": "已保存",
+    }
+
+
+@router.delete("/{content_id}/events/{event_id}")
+def retract_content_event(
+    content_id: str,
+    event_id: str,
+    db: Session = Depends(get_db),
+):
+    """通过追加 `retract` 事件撤销已有事件（绝不物理删除 `item_events` 行）"""
+    item = db.get(ContentItem, content_id)
+    if not item:
+        return error_response(404, "Content not found")
+    target = db.get(ItemEvent, event_id)
+    if not target or target.content_id != content_id:
+        return error_response(404, "目标事件不存在")
+
+    retract_event(db, event_id, origin="manual")
+    db.commit()
+
+    if item.kind == ContentKind.FILM.value:
+        return {"code": 0, "data": _serialize_full_film(db, item), "message": "已撤销该次观看"}
+    return {"code": 0, "data": {"retracted": event_id}, "message": "已撤销"}
+
+
+# ─── 信息流快捷动作（基于同一套事件/投影引擎） ───────────────────────────────
+
+@router.post("/{content_id}/favorite")
+async def toggle_favorite(content_id: str, db: Session = Depends(get_db)):
+    item = db.get(ContentItem, content_id)
+    if not item:
+        return error_response(404, "Content not found")
+
+    st = db.get(ItemState, content_id)
+    now_favorited = not bool(st and st.favorited_at is not None)
+    set_attitude(db, item, "favorite", now_favorited, origin="manual")
+    db.commit()
+
+    promoted_doc = None
+    if now_favorited:
+        promoted_doc = await _defer_promotion_if_needed(db, item, "manual")
+
+    return {
+        "code": 0,
+        "data": {
+            "is_favorited": now_favorited,
+            "promoted_doc_id": promoted_doc.id if promoted_doc else (
+                d.id if (d := find_promoted_doc(db, content_id)) else None
+            ),
+        },
+        "message": "ok",
+    }
+
+
+@router.post("/{content_id}/view")
+def record_view(content_id: str, db: Session = Depends(get_db)):
+    """记录用户真正打开详情页：追加 `opened` 事件 + 对支持 `read` 的领域投影已读"""
+    item = db.get(ContentItem, content_id)
+    if not item:
+        return error_response(404, "Content not found")
+
+    kspec = get_kind_spec(item.kind)
+    if kspec and "opened" in kspec.record_types:
+        append_event(db, content_id, "opened", origin="manual", at=utcnow())
+    if kspec and "read" in kspec.state_vocab:
+        set_attitude(db, item, "status", "read", origin="manual")
+    db.commit()
+    return {"code": 0, "data": {"is_unread": False}, "message": "ok"}
+
+
+@router.patch("/{content_id}/note")
+def update_note(content_id: str, body: ContentNoteUpdate, db: Session = Depends(get_db)):
+    item = db.get(ContentItem, content_id)
+    if not item:
+        return error_response(404, "Content not found")
+    set_attitude(db, item, "note", body.user_note, origin="manual")
+    db.commit()
+    return {"code": 0, "data": None, "message": "ok"}
+
+
+# ─── 单条领域非通用动作（影视元数据/重新识别/豆瓣、图书元数据、分析与对话） ──
+
+@router.post("/{content_id}/enrich-film")
+def enrich_single_film(content_id: str, db: Session = Depends(get_db)):
+    content = db.get(ContentItem, content_id)
+    if not content or content.kind != ContentKind.FILM.value:
+        return error_response(404, "影片不存在")
+    raw = dict(content.raw_data or {})
+    raw.pop("enrich_failed", None)
+    content.raw_data = raw
+    try:
+        changed, reason = enrich_film(db, content)
+    except Exception as e:  # noqa: BLE001
+        db.rollback()
+        return error_response(502, f"补全失败: {e}")
+    if not changed:
+        db.commit()
+        return error_response(400 if reason.startswith("未配置") else 404, f"补全失败: {reason}")
+    db.refresh(content)
+    return {"code": 0, "data": _serialize_full_film(db, content), "message": f"已补全（{reason}）"}
+
+
+@router.put("/{content_id}/film-meta")
+def update_film_meta(content_id: str, body: FilmMetaUpdateRequest, db: Session = Depends(get_db)):
+    content = db.get(ContentItem, content_id)
+    if not content or content.kind != ContentKind.FILM.value:
+        return error_response(404, "影片不存在")
+    raw = dict(content.raw_data or {})
+    if body.title and body.title.strip():
+        content.title = body.title.strip()
+    if body.year is not None:
+        raw["year"] = int(body.year)
+        if str(raw.get("release_date", ""))[:4] != str(body.year):
+            raw.pop("release_date", None)
+    if body.kind in FILM_SUBKINDS:
+        raw["kind"] = body.kind
+    raw.pop("enrich_failed", None)
+    content.raw_data = raw
+    content.updated_at = utcnow()
+    db.commit()
+
+    note = "已保存"
+    if not (raw.get("provider_ids") or {}).get("tmdb") and get_tmdb_api_key(db):
+        try:
+            changed, reason = enrich_film(db, content)
+            note = "已保存并识别" if changed else f"已保存（TMDb 仍未匹配：{reason}）"
+        except Exception as e:  # noqa: BLE001
+            db.rollback()
+            note = f"已保存（识别失败：{e}）"
+    db.refresh(content)
+    return {"code": 0, "data": _serialize_full_film(db, content), "message": note}
+
+
+@router.post("/{content_id}/relink-tmdb")
+def relink_film_tmdb(content_id: str, body: FilmRelinkRequest, db: Session = Depends(get_db)):
+    content = db.get(ContentItem, content_id)
+    if not content or content.kind != ContentKind.FILM.value:
+        return error_response(404, "影片不存在")
+    api_key = get_tmdb_api_key(db)
+    if not api_key:
+        return error_response(400, "未配置 TMDb API Key")
+    sub_kind = body.kind if body.kind in FILM_SUBKINDS else "movie"
+    new_ext = tmdb_external_id(sub_kind, body.tmdb_id)
+    other = _find_film(db, new_ext)
+    if other and other.id != content.id:
+        return error_response(409, f"该 TMDb 条目已对应库里的「{other.title}」，请改在那条上标记")
+    try:
+        film = tmdb_details(api_key, sub_kind, body.tmdb_id)
+    except httpx.HTTPError as e:
+        return error_response(502, f"TMDb 请求失败: {e}")
+
+    raw = dict(content.raw_data or {})
+    emby_block = raw.get("emby")
+    content.raw_data = {k: v for k, v in raw.items() if k in ("emby", "sources")}
+    content.external_id = new_ext
+    db.flush()
+    source = db.get(SourceConfig, content.source_id) if content.source_id else None
+    if emby_block is not None:
+        film["emby"] = emby_block
+    upsert_films(db, source, [film])
+    db.refresh(content)
+    return {"code": 0, "data": _serialize_full_film(db, content), "message": f"已重新识别为「{content.title}」"}
+
+
+@router.post("/{content_id}/douban")
+def set_film_douban(content_id: str, body: DoubanLinkRequest = DoubanLinkRequest(), db: Session = Depends(get_db)):
+    content = db.get(ContentItem, content_id)
+    if not content or content.kind != ContentKind.FILM.value:
+        return error_response(404, "影片不存在")
+    raw = dict(content.raw_data or {})
+    pids = dict(raw.get("provider_ids") or {})
+
+    douban_id = None
+    if body.douban_id:
+        douban_id = body.douban_id.strip()
+    elif body.url:
+        m = re.search(r"subject/(\d+)", body.url)
+        if not m:
+            return error_response(400, "豆瓣链接格式不对，应包含 /subject/<数字>/")
+        douban_id = m.group(1)
+    if douban_id and not douban_id.isdigit():
+        return error_response(400, "豆瓣 id 应为数字")
+
+    if not douban_id:
+        if not douban_probe():
+            return error_response(503, "豆瓣接口当前限流，稍后再试；也可以把豆瓣条目链接粘进来")
+        douban_id = douban_resolve(content.title, raw.get("original_title"), raw.get("year"))
+        if not douban_id:
+            return error_response(404, "豆瓣没有匹配到条目，可以把豆瓣条目链接粘进来")
+
+    pids["douban"] = douban_id
+    raw["provider_ids"] = pids
+    raw.pop("douban_failed", None)
+    content.raw_data = raw
+    content.updated_at = utcnow()
+    db.commit()
+    return {"code": 0, "data": _serialize_full_film(db, content), "message": "豆瓣直达已保存"}
+
+
+@router.delete("/{content_id}/douban")
+def clear_film_douban(content_id: str, db: Session = Depends(get_db)):
+    content = db.get(ContentItem, content_id)
+    if not content or content.kind != ContentKind.FILM.value:
+        return error_response(404, "影片不存在")
+    raw = dict(content.raw_data or {})
+    pids = dict(raw.get("provider_ids") or {})
+    pids.pop("douban", None)
+    raw["provider_ids"] = pids
+    content.raw_data = raw
+    db.commit()
+    return {"code": 0, "data": _serialize_full_film(db, content), "message": "已清除豆瓣直达"}
+
+
+@router.put("/{content_id}/book-meta")
+def update_book_metadata(content_id: str, body: BookMetaUpdateRequest, db: Session = Depends(get_db)):
+    content = db.get(ContentItem, content_id)
+    if not content or content.kind != ContentKind.BOOK.value:
+        return error_response(404, "图书不存在")
+    if body.title is not None:
+        content.title = body.title
+    if body.author is not None:
+        content.author = body.author
+    raw = dict(content.raw_data or {})
+    for key in ("description", "isbn", "publisher", "language", "subjects", "publish_date", "series", "page_count"):
+        val = getattr(body, key)
+        if val is not None:
+            raw[key] = val
+    raw["metadata_source"] = "manual"
+    content.raw_data = raw
+    content.updated_at = utcnow()
+    db.commit()
+    return {"code": 0, "data": {"content_id": content_id}, "message": "ok"}
+
+
+@router.get("/{content_id}/book-meta/search")
+async def search_book_metadata_endpoint(
+    content_id: str,
+    query: Optional[str] = Query(None),
+    title: Optional[str] = Query(None),
+    author: Optional[str] = Query(None),
+    isbn: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+):
+    content = db.get(ContentItem, content_id)
+    if not content or content.kind != ContentKind.BOOK.value:
+        return error_response(404, "图书不存在")
+
+    if query:
+        results = await search_google_books(query, max_results=5)
+    elif title or author or isbn:
+        results = await search_google_books_structured(
+            title=title or "", author=author or "", isbn=isbn or ""
+        )
+    else:
+        raw = content.raw_data if isinstance(content.raw_data, dict) else {}
+        db_isbn = raw.get("isbn", "")
+        db_title = content.title or ""
+        db_author = content.author or ""
+        if not db_title and not db_author and not db_isbn:
+            return {"code": 0, "data": [], "message": "ok"}
+        results = await search_google_books_structured(
+            title=db_title, author=db_author, isbn=db_isbn
+        )
+
+    current_isbn = (content.raw_data or {}).get("isbn") if isinstance(content.raw_data, dict) else None
+    data = []
+    for r in results:
+        data.append(
+            {
+                "title": r.title,
+                "author": r.author,
+                "isbn_10": r.isbn_10,
+                "isbn_13": r.isbn_13,
+                "publisher": r.publisher,
+                "publish_date": r.publish_date,
+                "language": r.language,
+                "page_count": r.page_count,
+                "subjects": r.subjects,
+                "description": r.description,
+                "cover_url": r.cover_url,
+                "is_current": bool(current_isbn and (r.isbn_13 == current_isbn or r.isbn_10 == current_isbn)),
+            }
+        )
+    return {"code": 0, "data": data, "message": "ok"}
+
+
+@router.post("/{content_id}/book-meta/apply")
+def apply_book_metadata_endpoint(content_id: str, body: BookMetaUpdateRequest, db: Session = Depends(get_db)):
+    content = db.get(ContentItem, content_id)
+    if not content or content.kind != ContentKind.BOOK.value:
+        return error_response(404, "图书不存在")
+    if body.title:
+        content.title = body.title
+    if body.author:
+        content.author = body.author
+    raw = dict(content.raw_data or {})
+    for key in ("description", "publisher", "language", "publish_date", "page_count"):
+        val = getattr(body, key)
+        if val:
+            raw[key] = val
+    if body.subjects:
+        raw["subjects"] = sorted(set(raw.get("subjects") or []) | set(body.subjects))
+    isbn = body.isbn or body.isbn_13 or body.isbn_10
+    if isbn:
+        raw["isbn"] = isbn
+    if body.cover_url:
+        raw["cover_url"] = body.cover_url
+        register_referenced_asset(db, content_id, role="cover", source_url=body.cover_url, mime="image/jpeg")
+    raw["metadata_source"] = "google_books"
+    content.raw_data = raw
+    content.updated_at = utcnow()
+    db.commit()
+    return {"code": 0, "data": {"content_id": content_id}, "message": "ok"}
+
+
 @router.post("/{content_id}/analyze")
 async def analyze_content(content_id: str, db: Session = Depends(get_db)):
-    """手动触发 LLM 分析"""
     from app.services.pipeline.orchestrator import PipelineOrchestrator
 
     item = db.get(ContentItem, content_id)
@@ -967,8 +2604,6 @@ async def analyze_content(content_id: str, db: Session = Depends(get_db)):
         return error_response(404, "Content not found")
 
     orchestrator = PipelineOrchestrator(db)
-
-    # 确定模板: 源绑定模板 > "仅分析" 内置模板
     template_id = None
     source = db.get(SourceConfig, item.source_id) if item.source_id else None
     if source and source.pipeline_template_id:
@@ -987,29 +2622,17 @@ async def analyze_content(content_id: str, db: Session = Depends(get_db)):
         if not execution:
             return error_response(400, "无法创建分析任务，请检查数据源是否绑定了流水线模板")
 
-        item.status = ContentStatus.PROCESSING.value
+        item.pipeline_status = ContentStatus.PROCESSING.value
         db.commit()
-
         await orchestrator.async_start_execution(execution.id)
-
-        return {
-            "code": 0,
-            "data": {"pipeline_execution_id": execution.id},
-            "message": "分析任务已提交",
-        }
+        return {"code": 0, "data": {"pipeline_execution_id": execution.id}, "message": "分析任务已提交"}
     except Exception as e:
         logger.exception(f"Analyze failed for content {content_id}")
         return error_response(500, f"分析任务创建失败: {str(e)}")
 
 
-class EnrichApplyRequest(BaseModel):
-    content: str
-    method: str
-
-
 @router.post("/{content_id}/enrich")
 async def enrich_content_compare(content_id: str, db: Session = Depends(get_db)):
-    """并行运行三级富化，返回对比结果（不修改内容）"""
     from app.services.enrichment import enrich_compare
 
     item = db.get(ContentItem, content_id)
@@ -1017,14 +2640,9 @@ async def enrich_content_compare(content_id: str, db: Session = Depends(get_db))
         return error_response(404, "Content not found")
     if not item.url:
         return error_response(400, "该内容没有 URL，无法富化")
-
     try:
         results = await enrich_compare(item.url)
-        return {
-            "code": 0,
-            "data": {"url": item.url, "results": results},
-            "message": "ok",
-        }
+        return {"code": 0, "data": {"url": item.url, "results": results}, "message": "ok"}
     except Exception as e:
         logger.exception(f"Enrich compare failed for content {content_id}")
         return error_response(500, f"富化对比失败: {str(e)}")
@@ -1032,218 +2650,53 @@ async def enrich_content_compare(content_id: str, db: Session = Depends(get_db))
 
 @router.post("/{content_id}/enrich/apply")
 def apply_enrichment(content_id: str, body: EnrichApplyRequest, db: Session = Depends(get_db)):
-    """应用选中的富化结果到 processed_content"""
     item = db.get(ContentItem, content_id)
     if not item:
         return error_response(404, "Content not found")
-
-    item.processed_content = body.content
+    item.body = body.content
     item.updated_at = utcnow()
     db.commit()
-
     return {"code": 0, "data": {"method": body.method}, "message": "已应用富化结果"}
-
-
-async def _trigger_media_pipeline(content: ContentItem, db: Session) -> None:
-    """收藏触发媒体下载流水线（pending/failed → 触发, downloaded → 跳过）"""
-    from app.services.pipeline.orchestrator import PipelineOrchestrator
-
-    content_id = content.id
-
-    # 新增：将所有关联 MediaItem 标记为 is_favorited=True
-    now = utcnow()
-    for mi in content.media_items:
-        if not mi.is_favorited:
-            mi.is_favorited = True
-            mi.favorited_at = now
-    db.commit()
-
-    # 检查各状态的 MediaItem（仅统计已收藏的）
-    pending_count = db.query(MediaItem).filter(
-        MediaItem.content_id == content_id,
-        MediaItem.status == "pending",
-        MediaItem.is_favorited == True,
-    ).count()
-
-    failed_items = db.query(MediaItem).filter(
-        MediaItem.content_id == content_id,
-        MediaItem.status == "failed",
-        MediaItem.is_favorited == True,
-    ).all()
-
-    downloaded_count = db.query(MediaItem).filter(
-        MediaItem.content_id == content_id,
-        MediaItem.status == "downloaded",
-    ).count()
-
-    # 重置失败项为 pending，准备重试
-    if failed_items:
-        for mi in failed_items:
-            mi.status = "pending"
-        db.commit()
-        logger.info(f"Reset {len(failed_items)} failed MediaItems to pending for retry: {content_id}")
-
-    # 有 pending 或 failed(已重置) 的媒体，触发流水线
-    need_download_count = pending_count + len(failed_items)
-    should_trigger = need_download_count > 0
-
-    # 无任何 MediaItem，但 HTML 中可能有 <img> → 也触发 localize_media 扫描
-    if not should_trigger and downloaded_count == 0:
-        if content.raw_data:
-            raw = content.raw_data if isinstance(content.raw_data, dict) else {}
-            html = ""
-            contents = raw.get("content", [])
-            if isinstance(contents, list) and contents:
-                first = contents[0]
-                html = first.get("value", "") if isinstance(first, dict) else str(first)
-            if not html:
-                html = raw.get("summary", "")
-            if "<img" in html.lower():
-                should_trigger = True
-
-    if should_trigger:
-        # 查找"媒体下载"内置模板
-        template = db.query(PipelineTemplate).filter(
-            PipelineTemplate.name == "媒体下载",
-            PipelineTemplate.is_active == True,
-        ).first()
-
-        if template:
-            orchestrator = PipelineOrchestrator(db)
-            execution = orchestrator.trigger_for_content(
-                content=content,
-                template_override_id=template.id,
-                trigger=TriggerSource.FAVORITE,
-            )
-            if execution:
-                await orchestrator.async_start_execution(execution.id)
-                logger.info(f"Favorite triggered pipeline: content={content_id}, execution={execution.id}")
-    elif downloaded_count > 0:
-        # 已有下载完成的媒体，不触发
-        logger.info(f"Content {content_id} already has downloaded media, skip pipeline")
-
-
-@router.post("/{content_id}/favorite")
-async def toggle_favorite(content_id: str, db: Session = Depends(get_db)):
-    """切换收藏状态
-
-    收藏时根据 MediaItem 状态决定是否触发下载流水线：
-    - pending: 新内容，触发下载
-    - failed: 重置为 pending 后触发下载（重试失败的下载）
-    - downloaded: 已成功下载，不触发（幂等）
-    - 无 MediaItem: 纯文本内容，不触发
-    """
-    item = db.get(ContentItem, content_id)
-    if not item:
-        return error_response(404, "Content not found")
-
-    # 切换收藏状态
-    was_favorited = item.is_favorited
-    item.is_favorited = not item.is_favorited
-    item.favorited_at = utcnow() if item.is_favorited else None
-    item.updated_at = utcnow()
-    db.commit()
-    db.refresh(item)
-
-    # 收藏时触发媒体下载（通过流水线框架）
-    if item.is_favorited and not was_favorited:
-        await _trigger_media_pipeline(item, db)
-
-    return {"code": 0, "data": {"is_favorited": item.is_favorited}, "message": "ok"}
-
-
-@router.post("/{content_id}/view")
-def record_view(content_id: str, db: Session = Depends(get_db)):
-    """记录查看次数 (view_count += 1)，并记录首次打开时间 opened_at
-
-    opened_at 只在这里写入，区别于 batch-read / mark-all-read 的"已读标记"，
-    仪表盘的阅读活跃度、趋势、偏好统计以 opened_at 为准。
-    """
-    item = db.get(ContentItem, content_id)
-    if not item:
-        return error_response(404, "Content not found")
-
-    now = utcnow()
-    item.view_count = (item.view_count or 0) + 1
-    item.last_viewed_at = now
-    if item.opened_at is None:
-        item.opened_at = now
-    db.commit()
-
-    return {"code": 0, "data": {"view_count": item.view_count}, "message": "ok"}
-
-
-@router.patch("/{content_id}/note")
-def update_note(content_id: str, body: ContentNoteUpdate, db: Session = Depends(get_db)):
-    """更新用户笔记"""
-    item = db.get(ContentItem, content_id)
-    if not item:
-        return error_response(404, "Content not found")
-
-    item.user_note = body.user_note
-    item.updated_at = utcnow()
-    db.commit()
-
-    return {"code": 0, "data": None, "message": "ok"}
-
-
-# ---- 对话历史持久化 ----
-
-class ChatHistoryUpdate(BaseModel):
-    messages: list[dict]  # [{role: "user", content: "..."}, ...]
 
 
 @router.get("/{content_id}/chat/history")
 def get_chat_history(content_id: str, db: Session = Depends(get_db)):
-    """获取内容的对话历史"""
     item = db.get(ContentItem, content_id)
     if not item:
         return error_response(404, "Content not found")
-
-    messages = []
-    if item.chat_history:
-        messages = item.chat_history if isinstance(item.chat_history, list) else []
-
+    st = db.get(ItemState, content_id)
+    extra = st.extra if (st and isinstance(st.extra, dict)) else {}
+    messages = extra.get("chat_history") if isinstance(extra.get("chat_history"), list) else []
     return {"code": 0, "data": {"messages": messages}, "message": "ok"}
 
 
 @router.put("/{content_id}/chat/history")
 def save_chat_history(content_id: str, body: ChatHistoryUpdate, db: Session = Depends(get_db)):
-    """保存完整对话历史（全量覆盖）"""
     item = db.get(ContentItem, content_id)
     if not item:
         return error_response(404, "Content not found")
-
-    item.chat_history = body.messages
-    item.updated_at = utcnow()
+    update_observation(db, content_id, extra_patch={"chat_history": body.messages})
     db.commit()
-
     return {"code": 0, "data": None, "message": "ok"}
 
 
 @router.delete("/{content_id}/chat/history")
 def delete_chat_history(content_id: str, db: Session = Depends(get_db)):
-    """清除对话历史"""
     item = db.get(ContentItem, content_id)
     if not item:
         return error_response(404, "Content not found")
-
-    item.chat_history = None
-    item.updated_at = utcnow()
-    db.commit()
-
+    st = db.get(ItemState, content_id)
+    if st and isinstance(st.extra, dict) and "chat_history" in st.extra:
+        extra = dict(st.extra)
+        extra.pop("chat_history", None)
+        st.extra = extra or None
+        st.updated_at = utcnow()
+        db.commit()
     return {"code": 0, "data": None, "message": "ok"}
-
-
-# ---- AI 对话 ----
-
-class ChatRequest(BaseModel):
-    messages: list[dict]  # [{role: "user", content: "..."}, ...]
 
 
 @router.post("/{content_id}/chat")
 def chat_with_content(content_id: str, body: ChatRequest, db: Session = Depends(get_db)):
-    """与内容进行 AI 对话（SSE 流式返回）"""
     from app.services.chat_service import build_chat_context, stream_chat_response
 
     item = db.get(ContentItem, content_id)

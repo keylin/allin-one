@@ -70,7 +70,7 @@ COPY backend/ ./
 COPY --from=frontend-builder /app/frontend/dist ./static
 
 # Create data directories
-RUN mkdir -p data/db data/media data/reports data/logs
+RUN mkdir -p data/db data/blobs data/reports data/logs
 
 # Expose port
 EXPOSE 8000

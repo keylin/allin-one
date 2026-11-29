@@ -21,16 +21,14 @@ Base = declarative_base()
 
 
 def init_db():
-    """初始化数据库表
-
-    注意：数据库迁移现已通过 Alembic 管理。
-    在生产环境中，请使用 `alembic upgrade head` 来创建和更新表。
-    此函数保留仅用于快速开发/测试场景。
-    """
+    """初始化数据库表与必要扩展"""
+    from sqlalchemy import text
     import app.models  # noqa: F401 — 确保所有 ORM 模型注册
 
-    # 开发环境下的快速初始化（不推荐生产使用）
-    # 生产环境应使用: alembic upgrade head
+    if engine.dialect.name == "postgresql":
+        with engine.begin() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+
     Base.metadata.create_all(bind=engine)
     logger.info(f"Database initialized: {settings.DATABASE_URL}")
 

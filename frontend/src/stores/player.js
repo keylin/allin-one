@@ -191,7 +191,7 @@ export const usePlayerStore = defineStore('player', () => {
     if (!media?.contentId || !currentEl) return
     const pos = Math.floor(currentEl.currentTime || 0)
     if (pos < 3) return
-    api.put(media.progressPath, { position: pos }).catch(() => {})
+    api.post(`/content/${media.contentId}/mark`, { position: pos }).catch(() => {})
   }
 
   // ---- Media Session（锁屏 / 系统媒体控件）----
@@ -303,9 +303,9 @@ export const usePlayerStore = defineStore('player', () => {
     const gen = ++loadGen
 
     // 保存上一个媒体的进度并释放其元素
-    if (activeMedia.value && currentEl) {
+    if (activeMedia.value?.contentId && currentEl) {
       const pos = Math.floor(currentEl.currentTime || 0)
-      if (pos >= 3) api.put(activeMedia.value.progressPath, { position: pos }).catch(() => {})
+      if (pos >= 3) api.post(`/content/${activeMedia.value.contentId}/mark`, { position: pos }).catch(() => {})
     }
     stopSaveInterval()
     if (currentEl) {
@@ -467,7 +467,7 @@ export const usePlayerStore = defineStore('player', () => {
     if (currentEl) {
       const pos = Math.floor(currentEl.currentTime || 0)
       if (media?.contentId && pos >= 3) {
-        api.put(media.progressPath, { position: pos }).catch(() => {})
+        api.post(`/content/${media.contentId}/mark`, { position: pos }).catch(() => {})
       }
     }
     stopSaveInterval()

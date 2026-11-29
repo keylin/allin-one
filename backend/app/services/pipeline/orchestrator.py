@@ -57,6 +57,15 @@ class PipelineOrchestrator:
             template_override_id: 显式指定模板 (手动触发时使用, 覆盖源绑定)
             trigger: 触发来源
         """
+        # 0. 检查 kinds.pipeline 策略（不进流水线的 kind 直接 READY，除非手动显式指定了模板覆盖）
+        from app.models.kinds import get_kind_spec
+        kspec = get_kind_spec(content.kind)
+        if kspec and not kspec.pipeline and not template_override_id:
+            if content.pipeline_status == ContentStatus.PENDING.value:
+                content.pipeline_status = ContentStatus.READY.value
+                self.db.flush()
+            return None
+
         # 1. 确定模板
         template = None
         if template_override_id:
@@ -64,22 +73,20 @@ class PipelineOrchestrator:
             if not template:
                 raise ValueError(f"Template not found: {template_override_id}")
         else:
-            source = self.db.query(SourceConfig).get(content.source_id)
-            if not source:
-                raise ValueError(f"Source not found: {content.source_id}")
-            template = self.get_template_for_source(source)
+            source = self.db.query(SourceConfig).get(content.source_id) if content.source_id else None
+            template = self.get_template_for_source(source) if source else None
 
         if not template:
             # 无模板 → 标记 READY，不创建流水线
-            if content.status == ContentStatus.PENDING.value:
-                content.status = ContentStatus.READY.value
+            if content.pipeline_status == ContentStatus.PENDING.value:
+                content.pipeline_status = ContentStatus.READY.value
                 self.db.flush()
             return None
 
         # 2. 直接使用模板步骤
         all_steps = template.steps_config or []
         if not all_steps:
-            content.status = ContentStatus.READY.value
+            content.pipeline_status = ContentStatus.READY.value
             self.db.flush()
             return None
 

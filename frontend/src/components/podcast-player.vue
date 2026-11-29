@@ -99,7 +99,6 @@ function mediaInfo(position) {
     streamUrl: props.audioUrl,
     thumbnailUrl: props.artworkUrl,
     position,
-    progressPath: `/media/${props.contentId}/progress`,
   }
 }
 

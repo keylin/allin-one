@@ -23,8 +23,8 @@ def _handle_translate_content(context: dict) -> dict:
         if not content:
             raise ValueError(f"Content not found: {content_id}")
 
-        # 优先取 processed_content，否则从 raw_data 取
-        text = content.processed_content
+        # 优先取 body，否则从 raw_data 取
+        text = content.body
         if not text and content.raw_data:
             raw = content.raw_data
             text = raw.get("summary") or raw.get("content", [{}])[0].get("value", "") if isinstance(raw.get("content"), list) else raw.get("content", "")
@@ -46,7 +46,7 @@ def _handle_translate_content(context: dict) -> dict:
     with SessionLocal() as db:
         content = db.get(ContentItem, content_id)
         if content:
-            content.processed_content = translated
+            content.body = translated
             db.commit()
 
     return {"status": "translated", "target_language": target_lang, "text_length": len(translated)}

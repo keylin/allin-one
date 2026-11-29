@@ -165,7 +165,7 @@ function fetchWithFilters() {
     ...getDateRange(),
   }
   if (searchQuery.value) params.q = searchQuery.value
-  if (filterStatus.value) params.status = filterStatus.value
+  if (filterStatus.value) params.pipeline_status = filterStatus.value
   if (filterHasVideo.value) params.has_video = true
   if (filterSourceId.value) params.source_id = filterSourceId.value
   if (showFavoritesOnly.value) params.is_favorited = true
@@ -569,7 +569,6 @@ onUnmounted(() => {
         <option value="published_at:desc">发布时间 ↓</option>
         <option value="published_at:asc">发布时间 ↑</option>
         <option value="updated_at:desc">更新时间 ↓</option>
-        <option value="view_count:desc">浏览最多</option>
         <option value="title:asc">标题 A-Z</option>
       </select>
       </template>
@@ -617,7 +616,7 @@ onUnmounted(() => {
               <th class="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">来源</th>
               <th class="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">状态</th>
               <th class="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">媒体</th>
-              <th class="px-4 py-3 text-right text-xs font-semibold text-slate-500 uppercase tracking-wider">浏览</th>
+              <th class="px-4 py-3 text-center text-xs font-semibold text-slate-500 uppercase tracking-wider">阅读</th>
               <th
                 class="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider cursor-pointer hover:bg-slate-100 select-none"
                 @click="handleSort('collected_at')"
@@ -683,23 +682,27 @@ onUnmounted(() => {
               <td class="px-4 py-3">
                 <span
                   class="inline-flex px-2 py-0.5 text-xs font-medium rounded-md"
-                  :class="statusStyles[item.status] || 'bg-slate-100 text-slate-600'"
+                  :class="statusStyles[item.pipeline_status || item.status] || 'bg-slate-100 text-slate-600'"
                 >
-                  {{ statusLabels[item.status] || item.status }}
+                  {{ statusLabels[item.pipeline_status || item.status] || item.pipeline_status || item.status }}
                 </span>
               </td>
               <td class="px-4 py-3 text-sm text-slate-400">
-                <span v-if="item.media_items?.some(m => m.media_type === 'video')" class="text-violet-500">视频</span>
-                <span v-else-if="item.media_items?.some(m => m.media_type === 'image')" class="text-emerald-500">图片</span>
-                <span v-else-if="item.media_items?.some(m => m.media_type === 'audio')" class="text-rose-500">音频</span>
+                <span v-if="item.assets?.some(a => (a.mime || '').startsWith('video/'))" class="text-violet-500">视频</span>
+                <span v-else-if="item.assets?.some(a => (a.mime || '').startsWith('image/'))" class="text-emerald-500">图片</span>
+                <span v-else-if="item.assets?.some(a => (a.mime || '').startsWith('audio/'))" class="text-rose-500">音频</span>
                 <span v-else class="text-slate-300">-</span>
               </td>
-              <td class="px-4 py-3 text-sm text-slate-400 text-right tabular-nums">{{ item.view_count || 0 }}</td>
+              <td class="px-4 py-3 text-xs text-center">
+                <span :class="item.is_unread === false ? 'text-slate-400' : 'text-indigo-600 font-medium'">
+                  {{ item.is_unread === false ? '已读' : '未读' }}
+                </span>
+              </td>
               <td class="px-4 py-3 text-sm text-slate-400 whitespace-nowrap">{{ formatTime(item.collected_at) }}</td>
               <td class="px-4 py-3 text-sm text-slate-400 whitespace-nowrap">{{ formatTime(item.published_at) }}</td>
               <td class="px-4 py-3 text-right" @click.stop>
                 <button
-                  v-if="item.status === 'pending'"
+                  v-if="(item.pipeline_status || item.status) === 'pending'"
                   class="px-2.5 py-1 text-xs font-medium text-indigo-600 hover:bg-indigo-50 rounded-lg transition-all duration-200 disabled:opacity-50"
                   :disabled="analyzingIds.has(item.id)"
                   @click="handleAnalyze(item.id)"
@@ -742,17 +745,17 @@ onUnmounted(() => {
             </div>
             <span
               class="inline-flex px-1.5 py-0.5 text-[10px] font-medium rounded shrink-0"
-              :class="statusStyles[item.status] || 'bg-slate-100 text-slate-600'"
+              :class="statusStyles[item.pipeline_status || item.status] || 'bg-slate-100 text-slate-600'"
             >
-              {{ statusLabels[item.status] || item.status }}
+              {{ statusLabels[item.pipeline_status || item.status] || item.pipeline_status || item.status }}
             </span>
           </div>
           <p v-if="item.summary_text" class="text-xs text-slate-400 line-clamp-1 mb-2">{{ item.summary_text }}</p>
           <div class="flex flex-col gap-1 text-xs text-slate-400">
             <div class="flex items-center gap-2">
               <span class="truncate max-w-[120px]">{{ item.source_name || '-' }}</span>
-              <span v-if="item.media_items?.length" class="text-slate-300">
-                {{ item.media_items.some(m => m.media_type === 'video') ? '视频' : item.media_items.some(m => m.media_type === 'image') ? '图片' : '音频' }}
+              <span v-if="item.assets?.length" class="text-slate-300">
+                {{ item.assets.some(a => (a.mime || '').startsWith('video/')) ? '视频' : item.assets.some(a => (a.mime || '').startsWith('image/')) ? '图片' : '音频' }}
               </span>
             </div>
             <div class="flex items-center gap-2 text-[10px]">

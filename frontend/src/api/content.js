@@ -8,6 +8,38 @@ export function getContent(id) {
   return api.get(`/content/${id}`)
 }
 
+export function listFacets(kind = null) {
+  return api.get('/content/facets', { params: kind ? { kind } : {} })
+}
+
+export function listEvents(params = {}) {
+  return api.get('/content/events', { params })
+}
+
+export function searchItems(params = {}) {
+  return api.get('/content/search', { params })
+}
+
+export function markContent(id, payload = {}) {
+  return api.post(`/content/${id}/mark`, payload)
+}
+
+export function amendEvent(contentId, eventId, data = {}) {
+  return api.patch(`/content/${contentId}/events/${eventId}`, data)
+}
+
+export function retractEvent(contentId, eventId) {
+  return api.delete(`/content/${contentId}/events/${eventId}`)
+}
+
+export function downloadVideo(url, title = null, sourceId = null) {
+  return api.post('/content/download-video', {
+    url,
+    ...(title ? { title } : {}),
+    ...(sourceId ? { source_id: sourceId } : {}),
+  })
+}
+
 export function analyzeContent(id) {
   return api.post(`/content/${id}/analyze`)
 }

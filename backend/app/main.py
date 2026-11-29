@@ -17,7 +17,22 @@ from app.core.config import settings
 from app.core.logging_config import setup_logging
 from app.core.auth import APIKeyMiddleware
 from app.core.database import init_db
-from app.api.routes import dashboard, sources, content, pipelines, templates, video, video_sync, audio, media, ebook, ebook_sync, bookmark_sync, sync, system_settings, prompt_templates, finance, credentials, opml, export as export_router, bilibili_auth, films
+from app.api.routes import (
+    assets,
+    bilibili_auth,
+    content,
+    credentials,
+    dashboard,
+    export as export_router,
+    finance,
+    opml,
+    pipelines,
+    prompt_templates,
+    sources,
+    sync,
+    system_settings,
+    templates,
+)
 
 setup_logging("backend")
 
@@ -37,6 +52,8 @@ async def lifespan(app: FastAPI):
         logger.warning("CORS_ORIGINS is '*' — all origins allowed")
 
     init_db()
+    from app.services.blob_store import blobs_dir
+    blobs_dir()
 
     # 写入内置流水线模板
     from app.core.database import SessionLocal
@@ -180,17 +197,10 @@ app.include_router(export_router.router, prefix="/api/sources", tags=["sources"]
 app.include_router(opml.router, prefix="/api/sources", tags=["sources"])
 app.include_router(sources.router, prefix="/api/sources", tags=["sources"])
 app.include_router(content.router, prefix="/api/content", tags=["content"])
+app.include_router(assets.router, prefix="/api/assets", tags=["assets"])
 app.include_router(pipelines.router, prefix="/api/pipelines", tags=["pipelines"])
 app.include_router(templates.router, prefix="/api/pipeline-templates", tags=["pipeline-templates"])
-app.include_router(video.router, prefix="/api/video", tags=["video"])
-app.include_router(video_sync.router, prefix="/api/video", tags=["video"])
-app.include_router(audio.router, prefix="/api/audio", tags=["audio"])
-app.include_router(media.router, prefix="/api/media", tags=["media"])
-app.include_router(ebook.router, prefix="/api/ebook", tags=["ebook"])
-app.include_router(ebook_sync.router, prefix="/api/ebook", tags=["ebook"])
-app.include_router(bookmark_sync.router, prefix="/api/bookmark", tags=["bookmark"])
 app.include_router(sync.router, prefix="/api/sync", tags=["sync"])
-app.include_router(films.router, prefix="/api/films", tags=["films"])
 app.include_router(system_settings.router, prefix="/api/settings", tags=["settings"])
 app.include_router(prompt_templates.router, prefix="/api/prompt-templates", tags=["prompt-templates"])
 app.include_router(finance.router, prefix="/api/finance", tags=["finance"])

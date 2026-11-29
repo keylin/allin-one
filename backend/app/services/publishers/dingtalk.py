@@ -84,7 +84,7 @@ def format_content_dingtalk(content_item: dict) -> dict:
     title = content_item.get("title", "无标题")
     url = content_item.get("url", "")
     author = content_item.get("author", "")
-    summary = content_item.get("processed_content", "")
+    summary = content_item.get("body") or content_item.get("processed_content", "")
     analysis = content_item.get("analysis_result", {})
 
     # 构建 Markdown 格式消息

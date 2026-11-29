@@ -2,12 +2,10 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { listContent, toggleFavorite, batchMarkRead, batchUnfavorite, incrementView } from '@/api/content'
-import { listMedia, toggleMediaFavorite } from '@/api/media'
 import { listSources } from '@/api/sources'
 import { useToast } from '@/composables/useToast'
 import { formatTimeShort } from '@/utils/time'
 import ContentDetailModal from '@/components/content-detail-modal.vue'
-import ImageLightbox from '@/components/image-lightbox.vue'
 import ConfirmDialog from '@/components/confirm-dialog.vue'
 
 const route = useRoute()
@@ -40,100 +38,6 @@ function handleScroll() {
   lastScrollTop = st
 }
 
-// --- 媒体项视图状态 ---
-const mediaItems = ref([])
-const mediaTotalCount = ref(0)
-const mediaLoading = ref(false)
-const mediaLoadingMore = ref(false)
-const mediaPage = ref(1)
-const mediaHasMore = ref(true)
-const mediaFilterType = ref(route.query.mt || '')
-const mediaSortBy = ref(route.query.msort || 'favorited_at')
-
-const mediaTypeFilters = [
-  { value: '', label: '全部' },
-  { value: 'image', label: '图片' },
-  { value: 'video', label: '视频' },
-  { value: 'audio', label: '音频' },
-]
-
-// Lightbox for media view images
-const mediaLightboxVisible = ref(false)
-const mediaLightboxImages = ref([])
-const mediaLightboxIndex = ref(0)
-
-async function fetchMediaItems(reset = false) {
-  if (reset) {
-    mediaPage.value = 1
-    mediaItems.value = []
-    mediaHasMore.value = true
-    mediaLoading.value = true
-  } else {
-    mediaPage.value++
-    mediaLoadingMore.value = true
-  }
-  try {
-    const params = {
-      page: mediaPage.value,
-      page_size: 24,
-      is_favorited: true,
-      status: '',  // 空字符串不过滤状态，显示全部（pending/downloaded/failed）
-      sort_by: mediaSortBy.value,
-      sort_order: 'desc',
-    }
-    if (mediaFilterType.value) params.media_type = mediaFilterType.value
-    const res = await listMedia(params)
-    if (res.code === 0) {
-      if (reset) {
-        mediaItems.value = res.data
-        mediaTotalCount.value = res.total
-      } else {
-        mediaItems.value = [...mediaItems.value, ...res.data]
-      }
-      mediaHasMore.value = mediaItems.value.length < res.total
-    }
-  } finally {
-    mediaLoading.value = false
-    mediaLoadingMore.value = false
-  }
-}
-
-watch([mediaFilterType, mediaSortBy], () => {
-  fetchMediaItems(true)
-})
-
-async function handleMediaUnfavorite(item) {
-  const prev = item.is_favorited
-  item.is_favorited = false
-  try {
-    const res = await toggleMediaFavorite(item.id)
-    if (res.code === 0) {
-      if (!res.data.is_favorited) {
-        mediaItems.value = mediaItems.value.filter(m => m.id !== item.id)
-        mediaTotalCount.value = Math.max(0, mediaTotalCount.value - 1)
-        toast.success('已取消收藏')
-      }
-    } else {
-      item.is_favorited = prev
-      toast.error('操作失败')
-    }
-  } catch {
-    item.is_favorited = prev
-    toast.error('网络错误')
-  }
-}
-
-function openMediaLightbox(item, index) {
-  // Build image list from current filtered items
-  const images = mediaItems.value
-    .filter(m => m.media_type === 'image')
-    .map(m => ({ url: m.media_info?.file_url || m.media_info?.file_path || '', id: m.id, isFavorited: m.is_favorited }))
-  const imageIdx = mediaItems.value.filter(m => m.media_type === 'image').findIndex(m => m.id === item.id)
-  mediaLightboxImages.value = images
-  mediaLightboxIndex.value = imageIdx >= 0 ? imageIdx : 0
-  mediaLightboxVisible.value = true
-}
-
 // --- 筛选 ---
 const searchQuery = ref(route.query.q || '')
 const activeMediaType = ref(route.query.media_type || '')
@@ -149,7 +53,7 @@ const mediaTypes = [
   { value: 'video', label: '视频' },
   { value: 'audio', label: '播客' },
   { value: 'image', label: '图片' },
-  { value: 'ebook', label: '电子书' },
+  { value: 'doc', label: '文稿' },
   { value: 'article', label: '文章' },
 ]
 
@@ -165,7 +69,6 @@ const sortOptions = [
   { value: 'favorited_at:desc', label: '最近收藏' },
   { value: 'published_at:desc', label: '最新发布' },
   { value: 'collected_at:desc', label: '最新采集' },
-  { value: 'view_count:desc', label: '最多浏览' },
 ]
 
 const currentSort = computed({
@@ -179,27 +82,23 @@ const currentSort = computed({
 
 // --- 辅助判断 ---
 function hasVideo(item) {
-  return item.media_items?.some(m => m.media_type === 'video')
+  return item.assets?.some(a => (a.mime || '').startsWith('video/'))
 }
 function hasAudio(item) {
-  return item.media_items?.some(m => m.media_type === 'audio')
+  return item.assets?.some(a => (a.mime || '').startsWith('audio/'))
 }
 function hasImage(item) {
-  return item.media_items?.some(m => m.media_type === 'image')
+  return item.assets?.some(a => (a.mime || '').startsWith('image/'))
 }
 function hasThumbnail(item) {
-  return item.has_thumbnail === true
-}
-function getContentId(item) {
-  return item.id
+  return !!item.cover_url
 }
 function getVideoInfo(item) {
-  const videoMedia = item.media_items?.find(m => m.media_type === 'video') || {}
+  const videoAsset = item.assets?.find(a => (a.mime || '').startsWith('video/')) || {}
   return {
     platform: item.url?.includes('youtube') ? 'youtube' : item.url?.includes('bilibili') ? 'bilibili' : '',
-    has_thumbnail: item.has_thumbnail,
-    thumbnail_path: videoMedia.thumbnail_path,
-    duration: videoMedia.duration || null,
+    has_thumbnail: !!item.cover_url,
+    duration: videoAsset.meta?.duration || null,
   }
 }
 function formatDuration(seconds) {
@@ -210,7 +109,7 @@ function formatDuration(seconds) {
 }
 
 // --- Tab 计数（并行轻量请求） ---
-const tabCounts = ref({ video: null, audio: null, image: null, ebook: null, article: null })
+const tabCounts = ref({ video: null, audio: null, image: null, doc: null, article: null })
 
 async function fetchTabCounts() {
   const base = { page: 1, page_size: 1, is_favorited: true }
@@ -219,18 +118,18 @@ async function fetchTabCounts() {
   Object.assign(base, getDateRange())
 
   try {
-    const [v, a, img, eb, art] = await Promise.all([
+    const [v, a, img, dc, art] = await Promise.all([
       listContent({ ...base, has_video: true }),
       listContent({ ...base, has_audio: true }),
       listContent({ ...base, has_image: true }),
-      listContent({ ...base, has_ebook: true }),
-      listContent({ ...base, has_video: false, has_audio: false, has_image: false, has_ebook: false }),
+      listContent({ ...base, kind: 'doc' }),
+      listContent({ ...base, has_video: false, has_audio: false, has_image: false }),
     ])
     tabCounts.value = {
       video: v.code === 0 ? v.total : null,
       audio: a.code === 0 ? a.total : null,
       image: img.code === 0 ? img.total : null,
-      ebook: eb.code === 0 ? eb.total : null,
+      doc: dc.code === 0 ? dc.total : null,
       article: art.code === 0 ? art.total : null,
     }
   } catch { /* non-fatal */ }
@@ -288,8 +187,6 @@ function syncQueryParams() {
   if (dateRange.value) query.date_range = dateRange.value
   if (sortBy.value !== 'favorited_at') query.sort_by = sortBy.value
   if (sortOrder.value !== 'desc') query.sort_order = sortOrder.value
-  if (mediaFilterType.value) query.mt = mediaFilterType.value
-  if (mediaSortBy.value !== 'favorited_at') query.msort = mediaSortBy.value
   router.replace({ query }).catch(() => {})
 }
 
@@ -331,8 +228,8 @@ async function fetchItems(reset = false) {
     if (activeMediaType.value === 'video') params.has_video = true
     if (activeMediaType.value === 'audio') params.has_audio = true
     if (activeMediaType.value === 'image') params.has_image = true
-    if (activeMediaType.value === 'ebook') params.has_ebook = true
-    if (activeMediaType.value === 'article') { params.has_video = false; params.has_audio = false; params.has_image = false; params.has_ebook = false }
+    if (activeMediaType.value === 'doc') params.kind = 'doc'
+    if (activeMediaType.value === 'article') { params.has_video = false; params.has_audio = false; params.has_image = false }
     if (filterSourceId.value) params.source_id = filterSourceId.value
     if (!reset && items.value.length > 0) {
       params.cursor_id = items.value[items.value.length - 1].id
@@ -396,8 +293,8 @@ async function handleFavorite(id) {
           if (hasVideo(removedItem) && tabCounts.value.video != null) tabCounts.value.video = Math.max(0, tabCounts.value.video - 1)
           if (hasAudio(removedItem) && tabCounts.value.audio != null) tabCounts.value.audio = Math.max(0, tabCounts.value.audio - 1)
           if (hasImage(removedItem) && tabCounts.value.image != null) tabCounts.value.image = Math.max(0, tabCounts.value.image - 1)
-          if (removedItem.content_type === 'ebook' && tabCounts.value.ebook != null) tabCounts.value.ebook = Math.max(0, tabCounts.value.ebook - 1)
-          if (!hasVideo(removedItem) && !hasAudio(removedItem) && !hasImage(removedItem) && removedItem.content_type !== 'ebook' && tabCounts.value.article != null) tabCounts.value.article = Math.max(0, tabCounts.value.article - 1)
+          if (removedItem.kind === 'doc' && tabCounts.value.doc != null) tabCounts.value.doc = Math.max(0, tabCounts.value.doc - 1)
+          if (!hasVideo(removedItem) && !hasAudio(removedItem) && !hasImage(removedItem) && tabCounts.value.article != null) tabCounts.value.article = Math.max(0, tabCounts.value.article - 1)
         }
         items.value = items.value.filter(i => i.id !== id)
         totalCount.value = Math.max(0, totalCount.value - 1)
@@ -774,7 +671,7 @@ onUnmounted(() => {
                 <div class="aspect-video bg-gradient-to-br from-slate-800 to-slate-900 relative overflow-hidden">
                   <img
                     v-if="hasThumbnail(item)"
-                    :src="`/api/video/${getContentId(item)}/thumbnail`"
+                    :src="item.cover_url"
                     class="absolute inset-0 w-full h-full md:transition-transform md:duration-500 md:group-hover:scale-105"
                     :class="isPortrait(item) ? 'object-contain' : 'object-cover'"
                     loading="lazy"
@@ -817,15 +714,8 @@ onUnmounted(() => {
                   </div>
                   <!-- 元信息 -->
                   <div class="flex items-center justify-between text-[11px] text-slate-400">
-                    <span class="truncate max-w-[100px] text-slate-500 font-medium">{{ item.source_name }}</span>
-                    <div class="flex items-center gap-2 shrink-0">
-                      <span v-if="item.view_count > 0" class="flex items-center gap-0.5">
-                        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                          <path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
-                        </svg>
-                        {{ item.view_count }}
-                      </span>
-                    </div>
+                    <span class="truncate max-w-[120px] text-slate-500 font-medium">{{ item.source_name }}</span>
+                    <span v-if="item.favorited_at" class="shrink-0 whitespace-nowrap">{{ formatTimeShort(item.favorited_at) }}</span>
                   </div>
                 </div>
               </template>
@@ -840,6 +730,7 @@ onUnmounted(() => {
                       <span v-if="item.source_name && (item.published_at || item.collected_at)" class="text-slate-200 shrink-0">&middot;</span>
                       <span class="shrink-0 whitespace-nowrap">{{ formatTimeShort(item.published_at || item.collected_at) }}</span>
                     </div>
+                    <span v-if="item.kind === 'doc'" class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-600 shrink-0">文稿</span>
                   </div>
 
                   <!-- 中部：标题 + 摘要 -->
@@ -848,11 +739,11 @@ onUnmounted(() => {
                       {{ item.title || '未知标题' }}
                     </h4>
                     <p class="text-[11px] text-slate-400 leading-relaxed line-clamp-3 mt-1.5">
-                      {{ item.summary_text || item.processed_content?.substring(0, 200) || '暂无摘要' }}
+                      {{ item.summary_text || item.body?.substring(0, 200) || '暂无摘要' }}
                     </p>
                   </div>
 
-                  <!-- 底部：tags + 浏览数 -->
+                  <!-- 底部：tags + 收藏时间 -->
                   <div class="flex items-center gap-1.5 px-3.5 pb-3 pt-1.5">
                     <div class="flex items-center gap-1 flex-1 min-w-0 overflow-hidden">
                       <template v-if="item.tags && item.tags.length > 0">
@@ -864,12 +755,6 @@ onUnmounted(() => {
                       </template>
                       <span v-else class="text-[10px] text-slate-300">暂无标签</span>
                     </div>
-                    <span v-if="item.view_count > 0" class="flex items-center gap-0.5 text-[11px] text-slate-400 shrink-0">
-                      <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
-                      </svg>
-                      {{ item.view_count }}
-                    </span>
                   </div>
                 </div>
               </template>

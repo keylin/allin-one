@@ -34,14 +34,36 @@ from app.core.time import utcnow
 from app.models.source_types import is_schedulable
 from app.models.content import (
     FEED_SCOPE,
+    Asset,
     ContentItem,
     ContentStatus,
+    DataPoint,
+    ItemEvent,
+    ItemLink,
+    ItemState,
     SourceCategory,
     SourceConfig,
     SourceType,
     get_source_category,
 )
+from app.models.kinds import (
+    ATTITUDE_FIELDS,
+    KINDS as KIND_SPECS,
+    OCCURRENCE_EVENT_TYPES,
+    ContentKind,
+    get_kind_spec,
+    in_feed_kinds,
+)
+from app.models.series_registry import get_series_spec, list_registered_series
 from app.models.pipeline import PipelineTemplate
+from app.services.dedup import is_not_duplicate_clause
+from app.services.item_events import (
+    append_event,
+    resolve_effective_events,
+    set_attitude,
+)
+from app.services.promotion import ensure_promotion_skeleton, execute_promotion, find_promoted_doc
+from app.services.search_service import apply_search_filter, search_items as run_shared_search
 from app.services.financial_data_client import (
     FinancialDataClient,
     get_financial_client,
@@ -197,7 +219,7 @@ def _resolve_template_by_name(db, template_name: str) -> tuple[str | None, str |
 mcp = FastMCP(
     "allin-one",
     host="0.0.0.0",
-    port=8001,
+    port=int(os.environ.get("MCP_PORT", "8001")),
     transport_security={
         "enable_dns_rebinding_protection": False,
     },
@@ -205,120 +227,240 @@ mcp = FastMCP(
 
 
 @mcp.tool(annotations={"readOnlyHint": True})
-def list_content(
+def list_items(
+    kind: str = "",
     time_range: str = "",
     start_date: str = "",
     end_date: str = "",
     source_name: str = "",
     keyword: str = "",
     status: str = "",
+    pipeline_status: str = "",
     favorites_only: bool = False,
+    leads_only: bool = False,
     unread_only: bool = False,
+    film_kind: str = "",
+    genre: str = "",
+    year_from: int = 0,
+    year_to: int = 0,
+    in_emby: str = "",
     limit: int = 20,
     offset: int = 0,
 ) -> str:
-    """Search and list content items from your information feed.
-    Supports filtering by date range, source, keyword, and favorites.
-    Returns summaries — use get_content_detail for full text.
+    """List items across any domain (`kind`) from the unified content store.
 
-    Pagination: results are ordered by collected_at desc. Use offset+limit to
-    page through large result sets (total_count and has_more are returned).
-    For incremental consumption, prefer unread_only=True + mark_read() over
-    offset paging — marking read shrinks the unread set, so mixing offset with
-    mark_read causes the page window to drift. Do not combine the two.
-
-    Args:
-        time_range: Shortcut "1d/3d/7d/30d", overrides start/end_date.
-        start_date: Start date YYYY-MM-DD. Defaults to today if time_range not set.
-        end_date: End date YYYY-MM-DD. Defaults to end of today if time_range not set.
-        source_name: Source name, fuzzy match.
-        keyword: Search in title.
-        status: Filter by content status ("analyzed", "ready", "pending", "processing", "failed"). Default: show analyzed + ready.
-        favorites_only: Only return favorited content.
-        unread_only: Only return unread items (view_count == 0). Same read state
-            as the web UI. Combine with mark_read() to walk the feed exactly once.
-        limit: Number of items to return (default 20, max 50).
-        offset: Number of items to skip for pagination (default 0).
+    - Leave `kind` empty to query the information feed (`post`, `brief`, `note`).
+    - Pass `kind="film"` for the personal film library (supports `status` in unmarked/backlog/want/watching/watched/dropped, `film_kind` in movie/series, `genre`, `year_from`, `year_to`, `in_emby`, `limit` up to 500).
+    - Pass `kind="book"`, `"doc"`, `"note"` (e.g. `status="inbox"` for unprocessed memos), `"bookmark"`, `"file"`, or comma-separated kinds / `"all"`.
     """
-    limit = max(1, min(limit, 50))
+    import sqlalchemy as sa
+    from sqlalchemy import or_
+
+    is_film_only = kind.strip() == ContentKind.FILM.value
+    max_lim = 500 if is_film_only else 100
+    limit = max(1, min(limit, max_lim))
     offset = max(0, offset)
 
     try:
         with get_db() as db:
+            if is_film_only:
+                from app.services.film_library import (
+                    IS_FILM,
+                    KINDS as FILM_SUBKINDS,
+                    WATCH_STATUSES,
+                    serialize_film,
+                )
+
+                query = (
+                    db.query(ContentItem, ItemState)
+                    .outerjoin(ItemState, ItemState.content_id == ContentItem.id)
+                    .filter(IS_FILM)
+                )
+                if status:
+                    wanted = [x.strip() for x in status.split(",") if x.strip() in WATCH_STATUSES]
+                    if wanted:
+                        non_unmarked = [s for s in wanted if s != "unmarked"]
+                        conds = []
+                        if non_unmarked:
+                            conds.append(ItemState.status.in_(non_unmarked))
+                        if "unmarked" in wanted:
+                            conds.append(
+                                or_(
+                                    ItemState.content_id.is_(None),
+                                    ItemState.status.is_(None),
+                                    ItemState.status == "unmarked",
+                                )
+                            )
+                        if conds:
+                            query = query.filter(or_(*conds))
+                if film_kind in FILM_SUBKINDS:
+                    query = query.filter(ContentItem.raw_data["kind"].astext == film_kind)
+                if genre:
+                    query = query.filter(ContentItem.raw_data["genres"].contains([genre]))
+                if year_from:
+                    query = query.filter(ContentItem.raw_data["year"].astext.cast(sa.Integer) >= year_from)
+                if year_to:
+                    query = query.filter(ContentItem.raw_data["year"].astext.cast(sa.Integer) <= year_to)
+                if in_emby.lower() == "true":
+                    query = query.filter(ContentItem.raw_data["emby"]["in_library"].astext == "true")
+                elif in_emby.lower() == "false":
+                    query = query.filter(
+                        or_(
+                            ContentItem.raw_data["emby"]["in_library"].astext.is_(None),
+                            ContentItem.raw_data["emby"]["in_library"].astext != "true",
+                        )
+                    )
+                if keyword:
+                    query = apply_search_filter(
+                        query, keyword, kinds=[ContentKind.FILM.value], hide_promoted_post=False
+                    )
+                total_count = query.count()
+                rows = (
+                    query.order_by(
+                        ContentItem.raw_data["year"].astext.cast(sa.Integer).desc().nulls_last(),
+                        ContentItem.title.asc(),
+                    )
+                    .offset(offset)
+                    .limit(limit)
+                    .all()
+                )
+                cids = [c.id for c, _ in rows]
+                ev_map: dict[str, list[ItemEvent]] = {cid: [] for cid in cids}
+                if cids:
+                    for ev in (
+                        db.query(ItemEvent)
+                        .filter(
+                            ItemEvent.content_id.in_(cids),
+                            ItemEvent.type.in_(["watched", "amend", "retract"]),
+                        )
+                        .all()
+                    ):
+                        ev_map.setdefault(ev.content_id, []).append(ev)
+                items = []
+                for content, st in rows:
+                    f = serialize_film(content, state=st, events=ev_map.get(content.id, []), brief=True)
+                    f.pop("poster_url", None)
+                    items.append(f)
+                return json.dumps(
+                    {
+                        "items": items,
+                        "total_count": total_count,
+                        "offset": offset,
+                        "returned": len(items),
+                        "has_more": offset + len(items) < total_count,
+                    },
+                    ensure_ascii=False,
+                    default=str,
+                )
+
             query = (
-                db.query(ContentItem)
+                db.query(ContentItem, ItemState)
                 .options(joinedload(ContentItem.source))
                 .outerjoin(SourceConfig, ContentItem.source_id == SourceConfig.id)
-                .filter(FEED_SCOPE)   # 影视库走 list_films，不进信息流口径
+                .outerjoin(ItemState, ItemState.content_id == ContentItem.id)
+                .filter(is_not_duplicate_clause())
             )
 
-            # Date filtering
+            selected_kinds: list[str] | None = None
+            if kind and kind.strip() != "all":
+                selected_kinds = [k.strip() for k in kind.split(",") if k.strip() in KIND_SPECS]
+                if not selected_kinds:
+                    return _err("INVALID_ARGUMENT", f"Unknown kind '{kind}'", valid_values=sorted(KIND_SPECS))
+                query = query.filter(ContentItem.kind.in_(selected_kinds))
+            elif not kind:
+                query = query.filter(FEED_SCOPE)
+                selected_kinds = list(in_feed_kinds())
+
+            # Date filtering: library kinds default to all time unless specified; feed defaults to today
+            is_default_feed = not kind
             if time_range:
                 start_dt, end_dt = _time_range_to_dates(time_range)
-            else:
-                today = utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-                start_dt = _parse_date(start_date) if start_date else today
-                end_dt = _parse_date(end_date) if end_date else today.replace(hour=23, minute=59, second=59)
-                if end_dt and end_dt != today.replace(hour=23, minute=59, second=59):
+            elif start_date or end_date:
+                start_dt = _parse_date(start_date) if start_date else None
+                end_dt = _parse_date(end_date) if end_date else None
+                if end_dt:
                     end_dt = end_dt.replace(hour=23, minute=59, second=59)
+            elif is_default_feed and not (favorites_only or leads_only):
+                today = utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+                start_dt = today
+                end_dt = today.replace(hour=23, minute=59, second=59)
+            else:
+                start_dt, end_dt = None, None
 
             if start_dt:
                 query = query.filter(ContentItem.collected_at >= start_dt)
             if end_dt:
                 query = query.filter(ContentItem.collected_at <= end_dt)
 
-            # Status filtering
-            if status:
-                if status not in _VALID_STATUSES:
-                    return _err("INVALID_ARGUMENT", f"Invalid status '{status}'",
-                                valid_values=sorted(_VALID_STATUSES))
-                query = query.filter(ContentItem.status == status)
-            else:
+            if pipeline_status:
+                if pipeline_status not in _VALID_STATUSES:
+                    return _err(
+                        "INVALID_ARGUMENT",
+                        f"Invalid pipeline_status '{pipeline_status}'",
+                        valid_values=sorted(_VALID_STATUSES),
+                    )
+                query = query.filter(ContentItem.pipeline_status == pipeline_status)
+            elif is_default_feed and not status:
                 query = query.filter(
-                    ContentItem.status.in_([ContentStatus.ANALYZED.value, ContentStatus.READY.value])
+                    ContentItem.pipeline_status.in_([ContentStatus.ANALYZED.value, ContentStatus.READY.value])
                 )
 
-            # Source name
+            if status:
+                if status in _VALID_STATUSES and not pipeline_status and is_default_feed:
+                    query = query.filter(ContentItem.pipeline_status == status)
+                else:
+                    query = query.filter(ItemState.status == status)
+
             if source_name:
                 query = query.filter(SourceConfig.name.ilike(f"%{source_name}%"))
-
-            # Keyword search in title
             if keyword:
-                query = query.filter(ContentItem.title.ilike(f"%{keyword}%"))
-
-            # Favorites
+                query = apply_search_filter(
+                    query,
+                    keyword,
+                    kinds=selected_kinds,
+                    hide_promoted_post=(selected_kinds != [ContentKind.POST.value]),
+                )
             if favorites_only:
-                query = query.filter(ContentItem.is_favorited == True)  # noqa: E712
-
-            # Unread (view_count == 0 or NULL) — same read state as the web UI
+                query = query.filter(ItemState.favorited_at.isnot(None))
+            if leads_only:
+                query = query.filter(ItemState.lead_at.isnot(None))
             if unread_only:
                 query = query.filter(
-                    (ContentItem.view_count == 0) | (ContentItem.view_count.is_(None))
+                    or_(ItemState.content_id.is_(None), ItemState.status.is_(None), ItemState.status != "read")
                 )
 
             total_count = query.count()
-            items = (
-                query.order_by(ContentItem.collected_at.desc())
+            rows = (
+                query.order_by(ContentItem.collected_at.desc(), ContentItem.id.desc())
                 .offset(offset)
                 .limit(limit)
                 .all()
             )
 
             result_items = []
-            for item in items:
+            for item, st in rows:
                 analysis = _extract_analysis(item)
-                result_items.append({
-                    "id": item.id,
-                    "title": item.title,
-                    "source_name": item.source.name if item.source else None,
-                    "published_at": str(item.published_at) if item.published_at else None,
-                    "summary": (analysis["summary"] or "")[:300],
-                    "tags": analysis["tags"],
-                    "sentiment": analysis["sentiment"],
-                    "url": item.url,
-                    "is_favorited": item.is_favorited,
-                    "is_read": bool(item.view_count and item.view_count > 0),
-                })
+                summary = analysis["summary"] or (item.body or "")[:300]
+                result_items.append(
+                    {
+                        "id": item.id,
+                        "kind": item.kind,
+                        "ref": f"content:{item.id}",
+                        "title": item.title,
+                        "author": item.author,
+                        "source_name": item.source.name if item.source else None,
+                        "published_at": str(item.published_at) if item.published_at else None,
+                        "collected_at": str(item.collected_at) if item.collected_at else None,
+                        "summary": summary[:300],
+                        "tags": list(dict.fromkeys([*(analysis["tags"] or []), *(st.tags if st and st.tags else [])])),
+                        "sentiment": analysis["sentiment"],
+                        "url": item.url,
+                        "status": st.status if st else None,
+                        "is_favorited": bool(st and st.favorited_at is not None),
+                        "is_lead": bool(st and st.lead_at is not None),
+                        "is_read": bool(st and st.status == "read"),
+                    }
+                )
 
             return json.dumps(
                 {
@@ -332,56 +474,355 @@ def list_content(
                 default=str,
             )
     except Exception as e:
-        return _internal_error("list_content", e)
+        return _internal_error("list_items", e)
 
 
 @mcp.tool(annotations={"readOnlyHint": True})
-def get_content_detail(content_id: str) -> str:
-    """Get full details of a specific content item including processed text,
-    AI analysis results, media attachments, and user notes.
-
-    Args:
-        content_id: The content item ID (32-char hex UUID from list_content).
+def get_item(content_id: str) -> str:
+    """Get full details of any item (`post`, `doc`, `film`, `book`, `note`, `brief`, `bookmark`, `file`)
+    including `body`, projected `state`, effective `events`, `assets`, and `links`.
     """
+    cid = content_id.removeprefix("content:").strip()
     try:
         with get_db() as db:
-            item = db.get(ContentItem, content_id)
+            item = db.get(ContentItem, cid)
             if not item:
-                return _err("NOT_FOUND", "Content not found", content_id=content_id)
+                return _err("NOT_FOUND", "Content not found", content_id=cid)
 
-            analysis = _extract_analysis(item)
-            processed = item.processed_content or ""
-            truncated = len(processed) > 20000
+            st = db.get(ItemState, cid)
+            raw_events = db.query(ItemEvent).filter(ItemEvent.content_id == cid).all()
+            eff_events = resolve_effective_events(raw_events)
+            assets_rows = (
+                db.query(
+                    Asset.id,
+                    Asset.role,
+                    Asset.source_url,
+                    Asset.filename,
+                    Asset.mime,
+                    Asset.size,
+                    Asset.state,
+                )
+                .filter(Asset.content_id == cid)
+                .all()
+            )
+
+            body_text = item.body or ""
+            truncated = len(body_text) > 20000
             if truncated:
-                processed = processed[:20000]
+                body_text = body_text[:20000]
 
-            media = []
-            for m in item.media_items:
-                media.append({
-                    "media_type": m.media_type,
-                    "original_url": m.original_url,
-                    "local_path": m.local_path,
-                    "status": m.status,
-                })
-
-            return json.dumps({
+            promoted_doc = find_promoted_doc(db, cid)
+            payload = {
                 "id": item.id,
+                "ref": f"content:{item.id}",
+                "kind": item.kind,
                 "title": item.title,
                 "author": item.author,
                 "url": item.url,
                 "source_name": item.source.name if item.source else None,
                 "published_at": str(item.published_at) if item.published_at else None,
                 "collected_at": str(item.collected_at) if item.collected_at else None,
-                "status": item.status,
-                "processed_content": processed,
-                "analysis_result": analysis,
-                "user_note": item.user_note,
-                "is_favorited": item.is_favorited,
-                "media_items": media,
+                "pipeline_status": item.pipeline_status,
+                "body": body_text,
                 "truncated": truncated,
-            }, ensure_ascii=False, default=str)
+                "raw_data": item.raw_data if item.kind in ("film", "book", "bookmark", "brief") else None,
+                "analysis_result": _extract_analysis(item),
+                "state": {
+                    "status": st.status,
+                    "rating": st.rating,
+                    "favorited_at": st.favorited_at,
+                    "lead_at": st.lead_at,
+                    "note": st.note,
+                    "tags": list(st.tags or []),
+                    "progress": st.progress,
+                }
+                if st
+                else None,
+                "events": [
+                    {
+                        "id": ev.id,
+                        "type": ev.type,
+                        "origin": ev.origin,
+                        "at": ev.at,
+                        "precision": ev.precision,
+                        "text": ev.text,
+                        "note": ev.note,
+                        "location": ev.location,
+                        "meta": ev.meta,
+                    }
+                    for ev in eff_events
+                    if not ev.type.startswith("set:")
+                ],
+                "assets": [
+                    {
+                        "id": a.id,
+                        "role": a.role,
+                        "mime": a.mime,
+                        "size": a.size,
+                        "state": a.state,
+                        "url": f"/api/assets/{a.id}" if a.state == "landed" else a.source_url,
+                    }
+                    for a in assets_rows
+                ],
+                "promoted_doc_id": promoted_doc.id if promoted_doc else None,
+            }
+            return json.dumps(payload, ensure_ascii=False, default=str)
     except Exception as e:
-        return _internal_error("get_content_detail", e)
+        return _internal_error("get_item", e)
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
+def search_items(
+    q: str,
+    kind: str = "",
+    favorites_only: bool = False,
+    leads_only: bool = False,
+    limit: int = 20,
+    offset: int = 0,
+) -> str:
+    """Unified full-text search across item fields (`kinds.search_fields`) AND user event text
+    (watch notes, book highlights/notes, memo text, `judged` conclusions).
+    Promoted source `post` items are automatically hidden in favor of their permanent `doc` copies unless `kind="post"`.
+    """
+    if not q or not q.strip():
+        return _err("INVALID_ARGUMENT", "q must be non-empty")
+    limit = max(1, min(limit, 50))
+    offset = max(0, offset)
+    kinds = [k.strip() for k in kind.split(",") if k.strip()] if kind else None
+    try:
+        with get_db() as db:
+            res = run_shared_search(
+                db,
+                q,
+                kinds=kinds,
+                favorites_only=favorites_only,
+                leads_only=leads_only,
+                limit=limit,
+                offset=offset,
+            )
+            return json.dumps(res, ensure_ascii=False, default=str)
+    except Exception as e:
+        return _internal_error("search_items", e)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True})
+def mark_items(
+    items: list[dict],
+    origin: str = "avatar:mcp",
+) -> str:
+    """Batch write attitudes (`status`, `rating`, `favorite`, `lead`, `note`, `tags`) or occurrence events
+    (`watched`, `judged`, `highlight`, `note`, `opened`, `finished`) through the append-only event & projection engine.
+
+    - Every item dict locates the target by `content_id` (or `id`), OR for films not yet in DB by `tmdb_id` (+`kind`: movie/series) or `title` (+`year`).
+    - Common batch read: `[{"content_id": "...", "status": "read"}, ...]`
+    - Memo processed: `[{"content_id": "...", "status": "processed"}]` with `origin="avatar:digest"`
+    - Record judgment: `[{"content_id": "...", "judged": {"text": "一句话结论", "verdict": "track", "tracking_line": "...", "ref": "topics/..."}}]`
+    - Film marks: `[{"tmdb_id": "603", "kind": "movie", "status": "watched", "my_rating": 9, "watched_at": "2026-09", "comment": "..."}]` (pass `origin="manual"` when recording an explicit user statement; manual `favorite=True` on `post` also triggers `doc` promotion).
+    """
+    from app.models.kinds import is_valid_origin
+    from app.services.film_library import apply_film_mark, resolve_or_create_film
+
+    if not isinstance(items, list) or not items:
+        return _err("INVALID_ARGUMENT", "items must be a non-empty list")
+    if not is_valid_origin(origin):
+        return _err("INVALID_ARGUMENT", f"Invalid origin '{origin}'. Expected 'manual' or 'avatar:<skill>'")
+
+    results = []
+    docs_to_promote: list[str] = []
+    try:
+        with get_db() as db:
+            for entry in items:
+                if not isinstance(entry, dict):
+                    results.append({"ok": False, "error": "entry must be a dict"})
+                    continue
+
+                raw_cid = entry.get("content_id") or entry.get("id")
+                cid = str(raw_cid).removeprefix("content:").strip() if raw_cid else None
+                content = db.get(ContentItem, cid) if cid else None
+
+                # 支持按 tmdb_id 或 title+year 解析/新建影片
+                if content is None and (entry.get("tmdb_id") or entry.get("title")):
+                    content, err = resolve_or_create_film(
+                        db,
+                        tmdb_id=str(entry["tmdb_id"]) if entry.get("tmdb_id") else None,
+                        kind=entry.get("kind"),
+                        title=entry.get("title"),
+                        year=int(entry["year"]) if entry.get("year") else None,
+                    )
+                    if err or not content:
+                        results.append({"ok": False, "error": err or "resolve failed", "input": entry})
+                        continue
+
+                if content is None:
+                    results.append({"ok": False, "error": "item not found", "content_id": cid})
+                    continue
+
+                item_origin = str(entry.get("origin") or origin)
+                try:
+                    if content.kind == ContentKind.FILM.value and any(
+                        k in entry for k in ("status", "my_rating", "watched_at", "comment", "rewatch", "tags")
+                    ):
+                        errs = apply_film_mark(db, content, entry, origin=item_origin)
+                        if errs:
+                            db.rollback()
+                            results.append({"ok": False, "error": "; ".join(errs), "content_id": content.id})
+                            continue
+                    else:
+                        for f in ATTITUDE_FIELDS:
+                            if f in entry:
+                                set_attitude(db, content, f, entry[f], origin=item_origin)
+
+                    if entry.get("favorite") is True and item_origin == "manual":
+                        doc = ensure_promotion_skeleton(db, content)
+                        if doc and doc.pipeline_status != "ready":
+                            docs_to_promote.append(doc.id)
+
+                    if isinstance(entry.get("judged"), dict):
+                        j = entry["judged"]
+                        append_event(
+                            db,
+                            content.id,
+                            "judged",
+                            origin=item_origin,
+                            at=utcnow(),
+                            text=j.get("text"),
+                            note=j.get("note"),
+                            meta={
+                                k: v
+                                for k, v in {
+                                    "verdict": j.get("verdict"),
+                                    "tracking_line": j.get("tracking_line"),
+                                    "ref": j.get("ref"),
+                                }.items()
+                                if v is not None
+                            },
+                        )
+
+                    if isinstance(entry.get("event"), dict):
+                        ev = entry["event"]
+                        ev_type = ev.get("type")
+                        if ev_type not in OCCURRENCE_EVENT_TYPES:
+                            raise ValueError(f"Unsupported event type: {ev_type}")
+                        append_event(
+                            db,
+                            content.id,
+                            ev_type,
+                            origin=item_origin,
+                            at=_parse_date(ev.get("at")) or utcnow(),
+                            precision=ev.get("precision"),
+                            text=ev.get("text"),
+                            note=ev.get("note"),
+                            location=ev.get("location"),
+                            meta=ev.get("meta"),
+                        )
+
+                    db.commit()
+                    st = db.get(ItemState, content.id)
+                    results.append(
+                        {
+                            "ok": True,
+                            "content_id": content.id,
+                            "kind": content.kind,
+                            "title": content.title,
+                            "status": st.status if st else None,
+                            "is_favorited": bool(st and st.favorited_at is not None),
+                        }
+                    )
+                except ValueError as ve:
+                    db.rollback()
+                    results.append({"ok": False, "error": str(ve), "content_id": content.id})
+
+            for doc_id in docs_to_promote:
+                execute_promotion(db, doc_id)
+
+        ok_cnt = sum(1 for r in results if r["ok"])
+        return json.dumps({"processed": len(results), "ok": ok_cnt, "results": results}, ensure_ascii=False, default=str)
+    except Exception as e:
+        return _internal_error("mark_items", e)
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
+def get_series(
+    series: str = "",
+    domain: str = "",
+    start_date: str = "",
+    end_date: str = "",
+    limit: int = 120,
+) -> str:
+    """Query subjectless time-series `data_points` (financial indicators, health metrics, environment).
+    Leave `series` empty to list all registered/stored series and their point counts.
+    """
+    limit = max(1, min(limit, 1000))
+    try:
+        with get_db() as db:
+            if not series.strip():
+                agg_rows = (
+                    db.query(
+                        DataPoint.series,
+                        func.count(DataPoint.id).label("cnt"),
+                        func.max(DataPoint.ts).label("latest_ts"),
+                    )
+                    .group_by(DataPoint.series)
+                    .all()
+                )
+                counts_map = {r.series: (r.cnt, r.latest_ts) for r in agg_rows}
+                specs = {s.series: s for s in list_registered_series()}
+                for sk in counts_map:
+                    if sk not in specs and (sp := get_series_spec(sk)):
+                        specs[sk] = sp
+                out = []
+                for key in sorted(specs):
+                    sp = specs[key]
+                    if domain and sp.domain != domain:
+                        continue
+                    cnt, lts = counts_map.get(key, (0, None))
+                    out.append(
+                        {
+                            "series": sp.series,
+                            "label": sp.label,
+                            "unit": sp.unit,
+                            "domain": sp.domain,
+                            "aggregation": sp.aggregation,
+                            "count": cnt,
+                            "latest_ts": str(lts) if lts else None,
+                        }
+                    )
+                return json.dumps({"series": out, "count": len(out)}, ensure_ascii=False)
+
+            spec = get_series_spec(series.strip())
+            if not spec:
+                return _err("NOT_FOUND", f"Unregistered series '{series}'")
+
+            q = db.query(DataPoint).filter(DataPoint.series == spec.series)
+            if start_date and (sdt := _parse_date(start_date)):
+                q = q.filter(DataPoint.ts >= sdt)
+            if end_date and (edt := _parse_date(end_date)):
+                q = q.filter(DataPoint.ts <= edt.replace(hour=23, minute=59, second=59))
+
+            pts = q.order_by(DataPoint.ts.desc()).limit(limit).all()
+            pts.reverse()
+            return json.dumps(
+                {
+                    "series": spec.series,
+                    "label": spec.label,
+                    "unit": spec.unit,
+                    "domain": spec.domain,
+                    "aggregation": spec.aggregation,
+                    "points": [
+                        {
+                            "ts": p.ts.isoformat(),
+                            "value": p.value,
+                            "meta": p.meta,
+                        }
+                        for p in pts
+                    ],
+                    "count": len(pts),
+                },
+                ensure_ascii=False,
+                default=str,
+            )
+    except Exception as e:
+        return _internal_error("get_series", e)
 
 
 @mcp.tool(annotations={"readOnlyHint": True})
@@ -459,98 +900,7 @@ def get_sources(
         return _internal_error("get_sources", e)
 
 
-@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False})
-def toggle_favorite(
-    content_ids: list[str],
-    action: str = "favorite",
-) -> str:
-    """Favorite or unfavorite content items. Supports batch operations.
-
-    Args:
-        content_ids: List of content item IDs.
-        action: "favorite" (default) or "unfavorite".
-    """
-    if action not in ("favorite", "unfavorite"):
-        return _err("INVALID_ARGUMENT", f"Invalid action '{action}'. Use 'favorite' or 'unfavorite'.")
-
-    try:
-        with get_db() as db:
-            items = db.query(ContentItem).filter(ContentItem.id.in_(content_ids)).all()
-            if not items:
-                return _err("NOT_FOUND", "No matching content items found", content_ids=content_ids)
-
-            now = utcnow()
-            updated_ids = []
-            for item in items:
-                if action == "favorite":
-                    item.is_favorited = True
-                    item.favorited_at = now
-                else:
-                    item.is_favorited = False
-                    item.favorited_at = None
-                updated_ids.append(item.id)
-
-            db.commit()
-
-            not_found = [cid for cid in content_ids if cid not in updated_ids]
-            result = {
-                "updated_count": len(updated_ids),
-                "updated_ids": updated_ids,
-                "action": action,
-            }
-            if not_found:
-                result["not_found_ids"] = not_found
-            return json.dumps(result, ensure_ascii=False)
-    except Exception as e:
-        return _internal_error("toggle_favorite", e)
-
-
-@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True})
-def mark_read(content_ids: list[str]) -> str:
-    """Mark content items as read. Batch, idempotent.
-
-    Sets view_count=1 and last_viewed_at for items currently unread
-    (view_count == 0 or NULL); items already read are left unchanged. This is the
-    same read state used by list_content(unread_only=True) and the web UI's
-    read/unread filter — so after marking, the items drop out of future unread
-    queries. Intended flow: list_content(unread_only=True) → analyze → mark_read
-    the batch → repeat until empty, walking the feed exactly once.
-
-    Args:
-        content_ids: List of content item IDs to mark as read.
-    """
-    if not content_ids:
-        return _err("INVALID_ARGUMENT", "content_ids is empty")
-
-    try:
-        with get_db() as db:
-            items = db.query(ContentItem).filter(ContentItem.id.in_(content_ids)).all()
-            found_ids = {item.id for item in items}
-
-            now = utcnow()
-            marked_ids = []
-            already_read_ids = []
-            for item in items:
-                if not item.view_count:  # 0 or None → unread
-                    item.view_count = 1
-                    item.last_viewed_at = now
-                    marked_ids.append(item.id)
-                else:
-                    already_read_ids.append(item.id)
-
-            db.commit()
-
-            result = {
-                "marked_read_count": len(marked_ids),
-                "marked_read_ids": marked_ids,
-                "already_read_ids": already_read_ids,
-            }
-            not_found = [cid for cid in content_ids if cid not in found_ids]
-            if not_found:
-                result["not_found_ids"] = not_found
-            return json.dumps(result, ensure_ascii=False)
-    except Exception as e:
-        return _internal_error("mark_read", e)
+# (toggle_favorite 与 mark_read 已统一收编至 mark_items，D27)
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False})
@@ -934,222 +1284,35 @@ def get_recent_failures(
         return _internal_error("get_recent_failures", e)
 
 
-# ============ 影视资料库 ============
+# ============ 非通用领域外部检索与收藏统计 ============
 
 @mcp.tool(annotations={"readOnlyHint": True})
-def list_films(
-    status: str = "",
-    kind: str = "",
-    genre: str = "",
-    year_from: int = 0,
-    year_to: int = 0,
-    in_emby: str = "",
-    keyword: str = "",
-    limit: int = 200,
-    offset: int = 0,
-) -> str:
-    """List films/series in the personal film library (Emby-synced + manually added),
-    with the user's own marks. Use this BEFORE recommending films so you can exclude
-    what the user has already watched, and to learn their taste from ratings/comments.
-
-    Each row: content_id, tmdb_id, title, original_title, kind (movie/series), year,
-    genres, directors, countries, community_rating, in_emby, emby facts (played,
-    play_count, progress, last_played_at, episodes), and record (status, my_rating,
-    watched_at, tags, comment, log_count, status_source). my_rating / watched_at / comment are
-    from the LATEST viewing; log_count > 1 means the user has rewatched it (each viewing has its
-    own date/rating/note; fetch the full history via the REST detail endpoint if needed).
-
-    Data layers: `emby` = viewing facts from the media server (evidence);
-    `record` = the user's own claim. status_source=emby_autofill means "watched" was
-    inferred from Emby played=true, not confirmed by the user.
-
-    Args:
-        status: Filter by record.status, comma-separated: unmarked/backlog/want/watching/watched/dropped.
-            Viewing pipeline: backlog (待看, not seen, watch some day) → want (想看, not seen, higher
-            priority) → watching → watched / dropped (dropped also covers "never going to watch").
-            unmarked = not reviewed yet. When guessing what the user has already seen, skip every
-            reviewed status; when recommending, pick from want first, then backlog.
-        kind: "movie" or "series".
-        genre: Exact genre name (as stored, usually zh-CN from Emby/TMDb).
-        year_from: Minimum production year (0 = no bound).
-        year_to: Maximum production year (0 = no bound).
-        in_emby: "true" = only titles currently in the Emby library, "false" = only those not in Emby, "" = all.
-        keyword: Fuzzy match on title / original title / director.
-        limit: Max rows (default 200, max 500).
-        offset: Pagination offset.
+def search_tmdb(q: str, year: int = 0) -> str:
+    """Search TMDb for a film/series to get its `tmdb_id` before calling `mark_items` on a new film.
+    Requires the TMDb API key configured in system settings; otherwise fall back to `mark_items` with `title`+`year`.
     """
-    import sqlalchemy as sa
-    from sqlalchemy import or_
-    from sqlalchemy.orm import selectinload
-    from app.models.film import WatchRecord, WATCH_STATUSES
-    from app.services.film_library import IS_FILM, KINDS, serialize_film
-
-    limit = max(1, min(limit, 500))
-    offset = max(0, offset)
-    try:
-        with get_db() as db:
-            query = (
-                db.query(ContentItem, WatchRecord)
-                .outerjoin(WatchRecord, WatchRecord.content_id == ContentItem.id)
-                .options(selectinload(WatchRecord.logs))
-                .filter(IS_FILM)
-            )
-            if status:
-                wanted = [x.strip() for x in status.split(",") if x.strip() in WATCH_STATUSES]
-                if wanted:
-                    if "unmarked" in wanted:
-                        query = query.filter(or_(WatchRecord.status.in_(wanted), WatchRecord.id.is_(None)))
-                    else:
-                        query = query.filter(WatchRecord.status.in_(wanted))
-            if kind in KINDS:
-                query = query.filter(ContentItem.raw_data["kind"].astext == kind)
-            if genre:
-                query = query.filter(ContentItem.raw_data["genres"].contains([genre]))
-            if year_from:
-                query = query.filter(ContentItem.raw_data["year"].astext.cast(sa.Integer) >= year_from)
-            if year_to:
-                query = query.filter(ContentItem.raw_data["year"].astext.cast(sa.Integer) <= year_to)
-            if in_emby.lower() == "true":
-                query = query.filter(ContentItem.raw_data["emby"]["in_library"].astext == "true")
-            elif in_emby.lower() == "false":
-                query = query.filter(or_(
-                    ContentItem.raw_data["emby"]["in_library"].astext.is_(None),
-                    ContentItem.raw_data["emby"]["in_library"].astext != "true",
-                ))
-            if keyword:
-                like = f"%{keyword}%"
-                query = query.filter(or_(
-                    ContentItem.title.ilike(like),
-                    ContentItem.author.ilike(like),
-                    ContentItem.raw_data["original_title"].astext.ilike(like),
-                ))
-            total = query.count()
-            rows = (
-                query.order_by(ContentItem.raw_data["year"].astext.cast(sa.Integer).desc().nulls_last(), ContentItem.title.asc())
-                .offset(offset).limit(limit).all()
-            )
-            items = []
-            for content, record in rows:
-                f = serialize_film(content, record, brief=True)
-                f.pop("poster_url", None)
-                items.append(f)
-            return json.dumps({
-                "items": items, "total_count": total, "offset": offset,
-                "returned": len(items), "has_more": offset + len(items) < total,
-            }, ensure_ascii=False, default=str)
-    except Exception as e:
-        return _internal_error("list_films", e)
-
-
-@mcp.tool(annotations={"readOnlyHint": True})
-def search_film(q: str, year: int = 0) -> str:
-    """Search TMDb for a film/series to get its tmdb_id before marking it.
-    Requires the TMDb API key configured in system settings; otherwise returns an error
-    and you should fall back to mark_films with title+year.
-
-    Args:
-        q: Title to search (Chinese or original title).
-        year: Optional release year to narrow results (0 = ignore).
-    """
-    from app.services.film_library import TMDB_IMAGE_BASE, get_tmdb_api_key, tmdb_search
+    from app.services.film_library import get_tmdb_api_key, tmdb_search
 
     try:
         with get_db() as db:
             api_key = get_tmdb_api_key(db)
         if not api_key:
-            return _err("NOT_CONFIGURED", "TMDb API key not configured; use mark_films with title+year instead")
+            return _err("NOT_CONFIGURED", "TMDb API key not configured; use mark_items with title+year instead")
         results = tmdb_search(api_key, q, year or None)
         for r in results:
             r.pop("poster_path", None)
         return json.dumps({"results": results}, ensure_ascii=False)
     except Exception as e:
-        return _internal_error("search_film", e)
-
-
-@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True})
-def mark_films(items: list[dict]) -> str:
-    """Create or update the user's watch marks for films, in batch. Films that are not
-    yet in the library are created first (via TMDb when tmdb_id is given and the key is
-    configured, otherwise as a title+year skeleton). Typical use: after a recommendation
-    round the user says "I've seen 1, 3 and 5" — call this once with those titles.
-
-    Any mark written here is a user claim (status_source=manual) and will never be
-    overwritten by Emby sync. Only call this for what the user explicitly confirmed.
-
-    Args:
-        items: List of dicts. Each locates a film by ONE of: content_id | tmdb_id (+kind:
-            "movie"/"series", default movie) | title (+year). Optional fields:
-            status (backlog/want/watching/watched/dropped/unmarked; default "watched"; backlog = queued,
-            lower priority than want),
-            my_rating (1-10), watched_at ("YYYY-MM-DD", or "YYYY-MM" / "YYYY" when only roughly
-            remembered; omit when unknown — never guess a date), comment (the user's note for this
-            viewing, any length), tags (list, film-level), rewatch (true = record a NEW viewing
-            instead of editing the latest one; use when the user says they watched it again;
-            its date defaults to today unless watched_at is given).
-            my_rating / watched_at / comment belong to a viewing; a film keeps one viewing log per
-            watch, and the latest one is what list_films shows.
-            Example: [{"tmdb_id": "603", "kind": "movie", "status": "watched", "my_rating": 9},
-                      {"title": "一一", "year": 2000, "status": "watched"},
-                      {"title": "教父", "year": 1972, "rewatch": true, "watched_at": "2026-09", "my_rating": 10}]
-    """
-    from app.services.film_library import apply_record_update, get_or_create_record, resolve_or_create_film
-
-    if not isinstance(items, list) or not items:
-        return _err("INVALID_ARGUMENT", "items must be a non-empty list")
-    results = []
-    try:
-        with get_db() as db:
-            for item in items:
-                if not isinstance(item, dict):
-                    results.append({"ok": False, "error": "item must be an object", "input": item})
-                    continue
-                content, err = resolve_or_create_film(
-                    db,
-                    content_id=item.get("content_id"),
-                    tmdb_id=str(item["tmdb_id"]) if item.get("tmdb_id") else None,
-                    kind=item.get("kind"),
-                    title=item.get("title"),
-                    year=int(item["year"]) if item.get("year") else None,
-                )
-                if err or not content:
-                    results.append({"ok": False, "error": err or "resolve failed", "input": item})
-                    continue
-                record = get_or_create_record(db, content.id)
-                update = {"status": item.get("status") or "watched"}
-                for key in ("my_rating", "watched_at", "comment", "tags", "rewatch"):
-                    if key in item and item[key] is not None:
-                        update[key] = item[key]
-                errors = apply_record_update(db, record, update, content)
-                if errors:
-                    db.rollback()
-                    results.append({"ok": False, "error": "; ".join(errors), "content_id": content.id, "title": content.title})
-                    continue
-                db.commit()
-                results.append({
-                    "ok": True, "content_id": content.id, "title": content.title,
-                    "year": (content.raw_data or {}).get("year"), "status": record.status,
-                    "external_id": content.external_id,
-                })
-        ok = sum(1 for r in results if r["ok"])
-        return json.dumps({"processed": len(results), "ok": ok, "results": results}, ensure_ascii=False, default=str)
-    except Exception as e:
-        return _internal_error("mark_films", e)
+        return _internal_error("search_tmdb", e)
 
 
 @mcp.tool(annotations={"readOnlyHint": True})
 def get_favorites_summary(
     time_range: str = "all",
 ) -> str:
-    """Get statistics and summary of your favorited content.
-
-    Useful for understanding your reading patterns and content preferences.
-
-    Args:
-        time_range: "7d", "30d", "90d", or "all" (default).
-    """
+    """Get statistics and summary of favorited items across all domains (`item_states.favorited_at`)."""
     try:
         with get_db() as db:
-            # 时间范围解析
             since = None
             if time_range and time_range != "all":
                 days_map = {"7d": 7, "30d": 30, "90d": 90}
@@ -1158,19 +1321,24 @@ def get_favorites_summary(
                     return _err("INVALID_ARGUMENT", f"Invalid time_range '{time_range}'. Use '7d', '30d', '90d', or 'all'.")
                 since = utcnow() - timedelta(days=days)
 
-            # 基础过滤条件（所有子查询复用）
-            base_filters = [ContentItem.is_favorited == True, FEED_SCOPE]  # noqa: E712
+            base_filters = [ItemState.favorited_at.isnot(None)]
             if since is not None:
-                base_filters.append(ContentItem.favorited_at >= since)
+                base_filters.append(ItemState.favorited_at >= since)
 
-            total = db.query(ContentItem).filter(*base_filters).count()
+            total = (
+                db.query(func.count(ContentItem.id))
+                .join(ItemState, ItemState.content_id == ContentItem.id)
+                .filter(*base_filters)
+                .scalar()
+                or 0
+            )
             if total == 0:
-                return json.dumps({"total_favorites": 0, "by_source": [], "by_month": [], "recent": []})
+                return json.dumps({"total_favorites": 0, "by_source": [], "by_kind": [], "by_month": [], "recent": []})
 
-            # 按数据源分布（top 10）— 以 ContentItem 为驱动表，left join SourceConfig
             source_counts = (
                 db.query(SourceConfig.name, func.count(ContentItem.id))
                 .select_from(ContentItem)
+                .join(ItemState, ItemState.content_id == ContentItem.id)
                 .outerjoin(SourceConfig, ContentItem.source_id == SourceConfig.id)
                 .filter(*base_filters)
                 .group_by(SourceConfig.name)
@@ -1180,47 +1348,62 @@ def get_favorites_summary(
             )
             by_source = [{"source_name": name or "未知来源", "count": cnt} for name, cnt in source_counts]
 
-            # 按月分布（最近 12 个月）— 同样受时间范围约束
+            kind_counts = (
+                db.query(ContentItem.kind, func.count(ContentItem.id))
+                .join(ItemState, ItemState.content_id == ContentItem.id)
+                .filter(*base_filters)
+                .group_by(ContentItem.kind)
+                .all()
+            )
+            by_kind = [{"kind": k, "count": cnt} for k, cnt in kind_counts]
+
             month_counts = (
                 db.query(
-                    func.to_char(ContentItem.favorited_at, "YYYY-MM").label("month"),
+                    func.to_char(ItemState.favorited_at, "YYYY-MM").label("month"),
                     func.count(ContentItem.id),
                 )
-                .filter(*base_filters, ContentItem.favorited_at.isnot(None))
-                .group_by(func.to_char(ContentItem.favorited_at, "YYYY-MM"))
-                .order_by(func.to_char(ContentItem.favorited_at, "YYYY-MM").desc())
+                .join(ItemState, ItemState.content_id == ContentItem.id)
+                .filter(*base_filters)
+                .group_by(func.to_char(ItemState.favorited_at, "YYYY-MM"))
+                .order_by(func.to_char(ItemState.favorited_at, "YYYY-MM").desc())
                 .limit(12)
                 .all()
             )
             by_month = [{"month": month, "count": cnt} for month, cnt in month_counts]
 
-            # 最近 10 条收藏
-            recent_items = (
-                db.query(ContentItem)
+            recent_rows = (
+                db.query(ContentItem, ItemState)
                 .options(joinedload(ContentItem.source))
+                .join(ItemState, ItemState.content_id == ContentItem.id)
                 .filter(*base_filters)
-                .order_by(ContentItem.favorited_at.desc())
+                .order_by(ItemState.favorited_at.desc())
                 .limit(10)
                 .all()
             )
             recent = [
                 {
                     "id": item.id,
+                    "kind": item.kind,
                     "title": item.title,
                     "source_name": item.source.name if item.source else None,
-                    "favorited_at": str(item.favorited_at) if item.favorited_at else None,
+                    "favorited_at": str(st.favorited_at) if st.favorited_at else None,
                     "url": item.url,
                 }
-                for item in recent_items
+                for item, st in recent_rows
             ]
 
-            return json.dumps({
-                "total_favorites": total,
-                "time_range": time_range,
-                "by_source": by_source,
-                "by_month": by_month,
-                "recent": recent,
-            }, ensure_ascii=False, default=str)
+            return json.dumps(
+                {
+                    "total_favorites": total,
+                    "time_range": time_range,
+                    "by_source": by_source,
+                    "by_kind": by_kind,
+                    "by_month": by_month,
+                    "recent": recent,
+                },
+                ensure_ascii=False,
+                default=str,
+            )
     except Exception as e:
         return _internal_error("get_favorites_summary", e)
 

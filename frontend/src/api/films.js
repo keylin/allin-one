@@ -1,76 +1,82 @@
 import api from './index'
 
 export function listFilms(params = {}) {
-  return api.get('/films', { params })
+  const { kind: subKind, ...rest } = params
+  const mapped = {
+    ...rest,
+    kind: 'film',
+    ...(subKind && subKind !== 'film' ? { film_kind: subKind } : {}),
+  }
+  return api.get('/content', { params: mapped })
 }
 
 export function getFilm(contentId) {
-  return api.get(`/films/${contentId}`)
+  return api.get(`/content/${contentId}`)
 }
 
 export function getFilmStats() {
-  return api.get('/films/stats')
+  return api.get('/content/facets', { params: { kind: 'film' } })
 }
 
 export function searchTmdb(q, year = null) {
-  return api.get('/films/search', { params: { q, ...(year ? { year } : {}) } })
+  return api.get('/content/tmdb/search', { params: { q, ...(year ? { year } : {}) } })
 }
 
 export function createFilm(data) {
-  return api.post('/films', data)
+  return api.post('/content/films', data)
 }
 
 export function updateWatchRecord(contentId, data) {
-  return api.put(`/films/${contentId}/record`, data)
+  return api.post(`/content/${contentId}/mark`, data)
 }
 
-// 观看记录：一部片多次观看，各自有日期/评分/感想
+// 观看记录：一部片多次观看，各自有日期/评分/感想（走统一事件引擎：rewatch / amend / retract）
 export function addWatchLog(contentId, data = {}) {
-  return api.post(`/films/${contentId}/logs`, data)
+  return api.post(`/content/${contentId}/mark`, { ...data, rewatch: true })
 }
 
 export function updateWatchLog(contentId, logId, data) {
-  return api.put(`/films/${contentId}/logs/${logId}`, data)
+  return api.patch(`/content/${contentId}/events/${logId}`, data)
 }
 
 export function deleteWatchLog(contentId, logId) {
-  return api.delete(`/films/${contentId}/logs/${logId}`)
+  return api.delete(`/content/${contentId}/events/${logId}`)
 }
 
 export function batchRecords(items) {
-  return api.post('/films/records/batch', { items })
+  return api.post('/content/batch-mark', { items })
 }
 
 export function deleteFilm(contentId) {
-  return api.delete(`/films/${contentId}`)
+  return api.delete(`/content/${contentId}`)
 }
 
 export function enrichMissing(limit = 30) {
-  return api.post('/films/enrich-missing', null, { params: { limit }, timeout: 180000 })
+  return api.post('/content/films/enrich-missing', null, { params: { limit }, timeout: 180000 })
 }
 
 export function enrichFilm(contentId) {
-  return api.post(`/films/${contentId}/enrich`, null, { timeout: 60000 })
+  return api.post(`/content/${contentId}/enrich-film`, null, { timeout: 60000 })
 }
 
 export function updateFilmMeta(contentId, data) {
-  return api.put(`/films/${contentId}/meta`, data, { timeout: 60000 })
+  return api.put(`/content/${contentId}/film-meta`, data, { timeout: 60000 })
 }
 
 export function relinkFilm(contentId, tmdbId, kind = 'movie') {
-  return api.post(`/films/${contentId}/relink`, { tmdb_id: tmdbId, kind }, { timeout: 60000 })
+  return api.post(`/content/${contentId}/relink-tmdb`, { tmdb_id: tmdbId, kind }, { timeout: 60000 })
 }
 
 export function setDoubanLink(contentId, payload = {}) {
-  return api.post(`/films/${contentId}/douban`, payload, { timeout: 60000 })
+  return api.post(`/content/${contentId}/douban`, payload, { timeout: 60000 })
 }
 
 export function clearDoubanLink(contentId) {
-  return api.delete(`/films/${contentId}/douban`)
+  return api.delete(`/content/${contentId}/douban`)
 }
 
 export function setupFilmSync() {
-  return api.post('/films/sync/setup')
+  return api.post('/sync/setup', { source_type: 'sync.emby' })
 }
 
 // 配色：待看 = 浅靛蓝（想看的低优先级），想看 = 品牌靛蓝，在看 = 琥珀，看过 = 翠绿，弃了 = 中性灰（不是错误，不用红）

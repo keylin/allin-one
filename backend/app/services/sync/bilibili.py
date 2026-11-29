@@ -298,6 +298,14 @@ class BilibiliFetcher(BaseSyncFetcher):
                 ))
             return SyncResult(success=True, stats={"new_videos": 0, "updated_videos": 0})
 
+        # D18/D22: 历史与收藏夹是关于我的数据，存 captures 原件；动态是公共内容，不存原件
+        capture_id = None
+        if sync_type in ("favorites", "history"):
+            from app.services.blob_store import record_capture
+            cap, _ = record_capture(db, source.id, {"sync_type": sync_type, "videos": videos})
+            capture_id = cap.id
+            db.commit()
+
         # Phase 2: Upsert to DB (in batches)
         total = len(videos)
         batch_size = 50
@@ -314,7 +322,7 @@ class BilibiliFetcher(BaseSyncFetcher):
                     total=total,
                 ))
 
-            stats = upsert_videos(db, source, batch)
+            stats = upsert_videos(db, source, batch, capture_id=capture_id, sync_type=sync_type)
             total_new += stats["new_videos"]
             total_updated += stats["updated_videos"]
 

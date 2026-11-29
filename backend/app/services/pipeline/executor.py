@@ -142,9 +142,9 @@ class PipelineExecutor:
                 content = db.get(ContentItem, execution.content_id)
                 if content:
                     if execution.template_id:
-                        content.status = ContentStatus.ANALYZED.value
+                        content.pipeline_status = ContentStatus.ANALYZED.value
                     else:
-                        content.status = ContentStatus.READY.value
+                        content.pipeline_status = ContentStatus.READY.value
 
                 db.commit()
                 logger.info(f"Pipeline {execution_id} ({execution.template_name}) 完成")

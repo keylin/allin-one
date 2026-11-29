@@ -35,8 +35,13 @@ services/
 ├── publishers/          # 消息推送
 │   ├── email.py
 │   └── dingtalk.py
-├── chat_service.py      # 内容 AI 对话服务
-├── dedup.py             # SimHash 去重
+├── blob_store.py        # 双后端去重存储：<5MB 写 assets.data (bytea)，>=5MB 与 captures 写 data/blobs/<sha256> + GC/校验
+├── item_events.py       # 事件引擎（append / amend / retract）与 item_states 确定性投影服务
+├── promotion.py         # 流→存晋升服务（手动收藏 post 生成独立 doc 副本并落地全部远程资源）
+├── search_service.py    # 跨 REST 与 MCP 共享的 ILIKE + pg_trgm 统一检索构建器
+├── content_retention.py # 流条目分层清理（无事件物理删除 vs 有事件压缩为轻量壳）
+├── chat_service.py      # 内容 AI 对话服务（落库于 item_states.extra.chat_history）
+├── dedup.py             # SimHash 去重（重复关联写 item_links rel='duplicate_of'）
 ├── enrichment.py        # 内容富化 (enrich_content 步骤实现)
 ├── ebook_parser.py      # 电子书解析
 ├── film_library.py      # 影视资料库：影片 upsert / 用户标记 / TMDb 客户端 / 序列化（路由、Fetcher、MCP 共用）
@@ -95,10 +100,9 @@ SourceType → Collector 映射见 `app/services/collectors/__init__.py` 中的 
 没有 BilibiliVideoCollector 或 YouTubeVideoCollector。B站/YouTube 视频通过 RSSHub 发现，由流水线的 `localize_media` 步骤处理。
 
 `sync.*` 类型不走 Collector，通过同步 API 推送数据。支持两种同步模式:
-- **internal**（Worker 内置 Fetcher）: 微信读书、B站可通过 `/api/sync/run/{source_type}` 在服务端直接触发
-- **script**（外部脚本）: Apple Books 等需要本地数据的走外部脚本
-- 同步 API: `api/routes/sync.py` (统一管理)、`api/routes/ebook_sync.py`、`api/routes/video_sync.py`、`api/routes/bookmark_sync.py`
-- 外部脚本: `scripts/bilibili-sync.py`、`scripts/wechat-read-sync.py`、`scripts/apple-books-sync.py`
+- **internal**（Worker 内置 Fetcher）: 微信读书、B站、Emby 可通过 `/api/sync/run/{source_type}` 在服务端直接触发（均先将原始响应写入 `captures` 再派生条目与事件）
+- **script**（外部脚本）: Apple Books 等需要本地数据的走外部脚本推送至 `/api/sync/push`
+- 同步 API: `api/routes/sync.py`（统一状态 `/status`、初始化 `/setup`、运行 `/run/{source_type}` 与外部推送 `/push`）
 
 ## 步骤处理器开发
 
@@ -135,16 +139,10 @@ def _handle_xxx(context: dict) -> dict:
 
 ### localize_media 步骤输出
 
-`localize_media` 处理器的 `output_data` 包含以下字段：
-- `status`: "done"
-- `media_items_created`: 创建的 MediaItem 数量
-- `has_video`: 是否包含视频
-- `file_path`: 视频文件绝对路径（视频时）
-- `subtitle_path`: 字幕文件路径（视频时）
-- `thumbnail_path`: 封面图绝对路径（yt-dlp 下载优先，ffmpeg 截取回退）
-- `duration`: 时长（秒，存储在 `MediaItem.metadata_json["duration"]` 中）
-- `media_items`: 列表，记录所有创建的 MediaItem 信息
-- `summary`: 图片扫描时的汇总信息
+`localize_media` 处理器遵循 `kinds.py` 的按需落地规则（`post` 仅在收藏晋升或永久保留时下载实体，平时只登记 `referenced` 态 `Asset`；`doc`/`file` 必须落地为 `landed`），其 `output_data` 包含：
+- `status`: "done" | "skipped"
+- `assets_landed`: 落地的 `Asset` 数量
+- `has_video`: 是否包含已落地视频
 
 ## 关键步骤 vs 非关键步骤
 
@@ -160,9 +158,9 @@ def _handle_xxx(context: dict) -> dict:
 ## 三层内容模型
 
 ContentItem 有三个内容字段，逐步填充:
-1. `raw_data` (JSON) — 采集时由 Collector 设置
-2. `processed_content` (Text) — 由 extract_content/enrich/translate/transcribe 步骤设置
-3. `analysis_result` (JSON) — 由 analyze_content 步骤设置
+1. `raw_data` (JSONB) — 采集时由 Collector / Syncer 设置
+2. `body` (Text) — 由 extract_content/enrich/translate/transcribe 步骤填充的干净正文
+3. `analysis_result` (JSONB) — 由 analyze_content 步骤填充的结构化 AI 结果
 
 ## LLM 分析器模式
 
