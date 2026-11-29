@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict
 class AssetSummary(BaseModel):
     """资源轻量摘要（不含 data bytea 本体）"""
 
+    model_config = ConfigDict(from_attributes=True)
+
     id: str
     role: str                          # cover / poster / inline / enclosure / file
     source_url: Optional[str] = None
@@ -23,6 +25,8 @@ class AssetSummary(BaseModel):
 
 class ItemStateSummary(BaseModel):
     """条目投影表态与观测状态摘要"""
+
+    model_config = ConfigDict(from_attributes=True)
 
     status: Optional[str] = None
     rating: Optional[int] = None

@@ -282,6 +282,36 @@ def _serialize_state(st: ItemState | None) -> dict | None:
     ).model_dump()
 
 
+def _serialize_content_base(item: ContentItem, *, detail: bool = False) -> dict:
+    """只读取 ContentItem 标量列构造基础响应字典，避免触发 assets(含 bytea) / state 关系懒加载"""
+    scalars = {
+        "id": item.id,
+        "source_id": item.source_id,
+        "capture_id": item.capture_id,
+        "kind": item.kind,
+        "title": item.title,
+        "external_id": item.external_id,
+        "url": item.url,
+        "author": item.author,
+        "pipeline_status": item.pipeline_status,
+        "published_at": item.published_at,
+        "collected_at": item.collected_at,
+        "created_at": item.created_at,
+        "updated_at": item.updated_at,
+    }
+    if detail:
+        scalars.update(
+            {
+                "raw_data": item.raw_data,
+                "body": item.body,
+                "analysis_result": item.analysis_result,
+                "title_hash": item.title_hash,
+            }
+        )
+        return ContentDetailResponse(**scalars).model_dump(exclude={"assets", "state"})
+    return ContentResponse(**scalars).model_dump(exclude={"assets", "state"})
+
+
 def _extract_summary_fields(item: ContentItem) -> dict:
     result = {"summary_text": None, "tags": None, "sentiment": None}
     if item.analysis_result:
@@ -957,7 +987,7 @@ def list_content(
         item_assets = assets_map.get(item.id, [])
         ctype, has_thumb, cover_url = _derive_card_media_info(item_assets, item)
 
-        data = ContentResponse.model_validate(item).model_dump(exclude={"assets", "state"})
+        data = _serialize_content_base(item)
         data["source_name"] = source_map.get(item.source_id)
         data["state"] = _serialize_state(st)
         data["is_favorited"] = bool(st and st.favorited_at is not None)
@@ -1920,7 +1950,7 @@ def get_content(content_id: str, db: Session = Depends(get_db)):
     item_assets = _batch_load_lightweight_assets(db, [content_id]).get(content_id, [])
     ctype, has_thumb, cover_url = _derive_card_media_info(item_assets, item)
 
-    data = ContentDetailResponse.model_validate(item).model_dump(exclude={"assets", "state"})
+    data = _serialize_content_base(item, detail=True)
     source = db.get(SourceConfig, item.source_id) if item.source_id else None
     data["source_name"] = source.name if source else None
     data["state"] = _serialize_state(st)

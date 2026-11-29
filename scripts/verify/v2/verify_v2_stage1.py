@@ -210,6 +210,21 @@ def main() -> int:
 
             v_res = verify_blobs(db, check_hash=True)
             assert v_res["ok"] is True, f"verify_blobs 异常: {v_res}"
+
+            # 回归校验：携带 landed Assets + ItemState 时 GET /api/content/{id} 与 GET /api/content?kind=all 正常返回 200
+            file_item_id = file_item.id
+            set_attitude(db, file_item, "favorite", True, origin="manual")
+            db.commit()
+            r_detail_assets = client.get(f"/api/content/{file_item_id}")
+            assert r_detail_assets.status_code == 200 and r_detail_assets.json()["code"] == 0, (
+                f"GET /api/content/{{id}} 含资源时响应失败: {r_detail_assets.status_code} {r_detail_assets.text}"
+            )
+            assert len(r_detail_assets.json()["data"]["assets"]) == 2
+            assert r_detail_assets.json()["data"]["is_favorited"] is True
+            r_list_assets = client.get("/api/content", params={"kind": "all"})
+            assert r_list_assets.status_code == 200 and r_list_assets.json()["code"] == 0, (
+                f"GET /api/content?kind=all 含资源时响应失败: {r_list_assets.status_code} {r_list_assets.text}"
+            )
             print("[PASS] 3. 双后端存储 (<5MB bytea / >=5MB blobs) + ETag 304 + Range 206 + verify_blobs 通过")
 
             # 4. 事件引擎：来源优先级 (manual > sync:*) + amend + retract + 幂等重建
