@@ -16,8 +16,10 @@ from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-BACKEND_DIR = Path(__file__).resolve().parents[2] / "backend"
-REPO_ROOT = BACKEND_DIR.parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+DRIFT_SCRIPT = SCRIPT_DIR.parent / "drift" / "schema_drift.py"
+REPO_ROOT = SCRIPT_DIR.parents[2]
+BACKEND_DIR = Path("/app") if Path("/app/alembic.ini").exists() else (REPO_ROOT / "backend")
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
@@ -50,8 +52,11 @@ def main() -> int:
         # 1. 运行 Alembic 迁移
         env = {
             **os.environ,
+            "PYTHONPATH": str(BACKEND_DIR),
             "DATABASE_URL": test_db_url,
             "DATA_DIR": str(temp_data_dir),
+            "BLOBS_DIR": str(temp_data_dir / "blobs"),
+            "LOG_DIR": str(temp_data_dir / "logs"),
             "API_KEY": "",
         }
         subprocess.run(
@@ -65,11 +70,13 @@ def main() -> int:
         # 绑定当前进程环境变量后导入 app
         os.environ["DATABASE_URL"] = test_db_url
         os.environ["DATA_DIR"] = str(temp_data_dir)
+        os.environ["BLOBS_DIR"] = str(temp_data_dir / "blobs")
+        os.environ["LOG_DIR"] = str(temp_data_dir / "logs")
         os.environ["API_KEY"] = ""
 
         # 1b. 运行 schema_drift.py check + 验证 pg_trgm 与 STORAGE EXTERNAL
         drift_proc = subprocess.run(
-            [sys.executable, str(REPO_ROOT / "scripts/verify/drift/schema_drift.py"), "check"],
+            [sys.executable, str(DRIFT_SCRIPT), "check"],
             cwd=str(BACKEND_DIR),
             env=env,
             capture_output=True,
@@ -153,10 +160,11 @@ def main() -> int:
             db.commit()
 
             payload = b'{"Items":[{"Name":"Blade Runner 2049"}]}'
-            cap1 = record_capture(db, source_id=emby_src.id, kind="sync.emby.items", raw_bytes=payload)
-            cap2 = record_capture(db, source_id=emby_src.id, kind="sync.emby.items", raw_bytes=payload)
+            cap1, created1 = record_capture(db, emby_src.id, payload)
             db.commit()
-            assert cap1.sha256 == cap2.sha256
+            cap2, created2 = record_capture(db, emby_src.id, payload)
+            db.commit()
+            assert created1 is True and created2 is False and cap1.id == cap2.id
             blob_files = list((temp_data_dir / "blobs").rglob("*"))
             blob_regular = [p for p in blob_files if p.is_file()]
             assert len(blob_regular) == 1, f"相同 sha256 应只落盘 1 份文件，实际 {len(blob_regular)}"
@@ -200,8 +208,8 @@ def main() -> int:
                 r206 = client.get(f"/api/assets/{aid}", headers={"Range": "bytes=10-109"})
                 assert r206.status_code == 206 and r206.content == raw[10:110], f"{label} Range 206 失败"
 
-            v_res = verify_blobs(db)
-            assert v_res["missing"] == 0 and v_res["corrupted"] == 0, f"verify_blobs 异常: {v_res}"
+            v_res = verify_blobs(db, check_hash=True)
+            assert v_res["ok"] is True, f"verify_blobs 异常: {v_res}"
             print("[PASS] 3. 双后端存储 (<5MB bytea / >=5MB blobs) + ETag 304 + Range 206 + verify_blobs 通过")
 
             # 4. 事件引擎：来源优先级 (manual > sync:*) + amend + retract + 幂等重建
@@ -398,27 +406,31 @@ def main() -> int:
                 mime="image/jpeg",
                 source_url="https://example.com/pic.jpg",
             )
+            unseen_id = p_unseen.id
+            read_id = p_read.id
+            read_asset_id = read_asset.id
+            promo_src_id = p_promoted_src.id
             set_attitude(db, p_read, "status", "read", origin="manual")
             db.commit()
 
             cutoff = now - timedelta(days=30)
             to_del, to_comp = classify_expired_items(db, cutoff, source_id=rss_src.id)
-            assert p_unseen.id in to_del, "无事件过期 post 应进入物理删除列表"
-            assert p_read.id in to_comp, "有事件过期 post 应进入压缩列表"
-            assert p_promoted_src.id not in to_del and p_promoted_src.id not in to_comp, (
+            assert unseen_id in to_del, "无事件过期 post 应进入物理删除列表"
+            assert read_id in to_comp, "有事件过期 post 应进入压缩列表"
+            assert promo_src_id not in to_del and promo_src_id not in to_comp, (
                 "已收藏且被 derived_from 引用的 post 必须豁免清理"
             )
 
             res_clean = execute_retention_cleanup_for_ids(db, to_del, to_comp)
             assert res_clean["deleted"] == 1 and res_clean["compressed"] == 1
             db.expire_all()
-            assert db.get(ContentItem, p_unseen.id) is None
-            comp_item = db.get(ContentItem, p_read.id)
+            assert db.get(ContentItem, unseen_id) is None
+            comp_item = db.get(ContentItem, read_id)
             assert comp_item is not None and comp_item.title == "过期已读有事件条目"
             assert comp_item.body is None and comp_item.raw_data is None
-            comp_asset = db.get(Asset, read_asset.id)
+            comp_asset = db.get(Asset, read_asset_id)
             assert comp_asset.state == "referenced" and comp_asset.data is None
-            assert db.get(ItemState, p_read.id).status == "read"
+            assert db.get(ItemState, read_id).status == "read"
             print("[PASS] 7. 流条目分层保留清理（删除 vs 压缩壳 vs 豁免保护）通过")
 
         print("\n=== ALL 7 STAGE 1 VERIFICATION SUITES PASSED ===")
