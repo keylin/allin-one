@@ -242,6 +242,50 @@ class ChatRequest(BaseModel):
     messages: list[dict]
 
 
+class MemoCreateRequest(BaseModel):
+    content: str
+    title: str | None = None
+    tags: list[str] | None = None
+    url: str | None = None
+    is_lead: bool = False
+
+
+class JournalCreateRequest(BaseModel):
+    content: str
+    title: str | None = None
+    date: str | None = None  # YYYY-MM-DD 或 ISO 字符串 -> published_at
+    tags: list[str] | None = None
+
+
+class BriefCreateRequest(BaseModel):
+    title: str
+    content: str
+    subtype: str | None = None
+    published_at: str | None = None
+    url: str | None = None
+    ref: str | None = None
+    external_id: str | None = None
+
+
+class ContentRecordUpdateRequest(BaseModel):
+    title: str | None = None
+    body: str | None = None
+    url: str | None = None
+    published_at: str | None = None
+    tags: list[str] | None = None
+    status: str | None = None
+
+
+class JudgmentCreateRequest(BaseModel):
+    text: str | None = None
+    summary: str | None = None
+    verdict: str | None = None
+    tracking_line: str | None = None
+    ref: str | None = None
+    origin: str = "avatar:digest"
+    mark_processed: bool | None = None
+
+
 # ─── 序列化辅助 ───────────────────────────────────────────────────────────────
 
 def _asset_url(a_id: str, state: str, source_url: str | None) -> str | None:
@@ -309,6 +353,46 @@ def _serialize_content_base(item: ContentItem, *, detail: bool = False) -> dict:
         )
         return ContentDetailResponse(**scalars).model_dump(exclude={"assets", "state"})
     return ContentResponse(**scalars).model_dump(exclude={"assets", "state"})
+
+
+def _batch_load_latest_judgments(db: Session, item_ids: list[str]) -> dict[str, dict]:
+    """批量加载每个条目最新一条有效的 `judged` 事件（已合并 amend、剔除 retract）"""
+    if not item_ids:
+        return {}
+    rows = (
+        db.query(ItemEvent)
+        .filter(
+            ItemEvent.content_id.in_(item_ids),
+            ItemEvent.type.in_(["judged", "amend", "retract"]),
+        )
+        .all()
+    )
+    if not rows:
+        return {}
+    by_content: dict[str, list[ItemEvent]] = {}
+    for r in rows:
+        by_content.setdefault(r.content_id, []).append(r)
+
+    result: dict[str, dict] = {}
+    for cid, evs in by_content.items():
+        judged_evs = [e for e in resolve_effective_events(evs) if e.type == "judged"]
+        if not judged_evs:
+            continue
+        latest = max(
+            judged_evs,
+            key=lambda e: (e.at or datetime.min, e.created_at or datetime.min),
+        )
+        meta = latest.meta if isinstance(latest.meta, dict) else {}
+        result[cid] = {
+            "id": latest.id,
+            "text": latest.text,
+            "verdict": meta.get("verdict"),
+            "tracking_line": meta.get("tracking_line"),
+            "ref": meta.get("ref"),
+            "origin": latest.origin,
+            "at": latest.at.isoformat() if latest.at else None,
+        }
+    return result
 
 
 def _extract_summary_fields(item: ContentItem) -> dict:
@@ -938,6 +1022,7 @@ def list_content(
         else {}
     )
     assets_map = _batch_load_lightweight_assets(db, item_ids)
+    judgments_map = _batch_load_latest_judgments(db, item_ids)
 
     # 批量查 post -> doc 晋升映射
     promoted_map: dict[str, str] = {}
@@ -996,6 +1081,9 @@ def list_content(
         data["is_unread"] = not bool(st and st.status == "read")
         data["user_note"] = st.note if st else None
         data["promoted_doc_id"] = promoted_map.get(item.id)
+        data["latest_judgment"] = judgments_map.get(item.id)
+        if item.kind in (ContentKind.NOTE.value, ContentKind.JOURNAL.value):
+            data["body"] = item.body  # 记录类条目列表页直接展示全文（短文本）
         data.update(_extract_summary_fields(item))
         if st and st.tags:
             merged_tags = list(dict.fromkeys([*(data.get("tags") or []), *st.tags]))
@@ -1847,6 +1935,181 @@ async def upload_content(
     }
 
 
+@router.post("/memo")
+def create_memo(body: MemoCreateRequest, db: Session = Depends(get_db)):
+    """站点备忘快速录入 —— 标题可空、正文必填、可带标签，落为 `kind=note` 且 `status=inbox`（goal/40-流程 §1.7）"""
+    from app.services.library_export import export_library_item
+
+    text_body = (body.content or "").strip()
+    if not text_body:
+        return error_response(400, "备忘正文不能为空")
+
+    title = (body.title or "").strip()
+    if not title:
+        first_line = re.sub(r"^#+\s*", "", text_body.splitlines()[0].strip())
+        title = first_line[:80] or "随手备忘"
+
+    source = _get_or_create_user_source(db, SourceType.USER_NOTE.value, "随手备忘")
+    now = utcnow()
+    ext_id = f"memo:{hashlib.sha256(f'{title}:{text_body}:{now.isoformat()}'.encode('utf-8')).hexdigest()[:24]}"
+
+    item = ContentItem(
+        id=uuid.uuid4().hex,
+        kind=ContentKind.NOTE.value,
+        source_id=source.id,
+        title=title,
+        external_id=ext_id,
+        url=(body.url or "").strip() or None,
+        body=text_body,
+        raw_data={"title": title, "content": text_body, "url": body.url, "submitted_at": now.isoformat()},
+        published_at=now,
+        collected_at=now,
+        pipeline_status=PipelineItemStatus.READY.value,
+    )
+    db.add(item)
+    db.flush()
+
+    set_attitude(db, item, "status", "inbox", origin="manual")
+    if body.tags:
+        clean_tags = [t.strip() for t in body.tags if t and t.strip()]
+        if clean_tags:
+            set_attitude(db, item, "tags", clean_tags, origin="manual")
+    if body.is_lead:
+        set_attitude(db, item, "lead", True, origin="manual")
+
+    db.commit()
+    export_library_item(db, item)
+    st = db.get(ItemState, item.id)
+    return {
+        "code": 0,
+        "data": {
+            "id": item.id,
+            "content_id": item.id,
+            "kind": item.kind,
+            "title": item.title,
+            "body": item.body,
+            "status": st.status if st else "inbox",
+            "tags": list(st.tags or []) if st else [],
+            "is_lead": bool(st and st.lead_at is not None),
+            "published_at": item.published_at.isoformat() if item.published_at else None,
+        },
+        "message": "备忘已记录",
+    }
+
+
+@router.post("/journal")
+def create_journal(body: JournalCreateRequest, db: Session = Depends(get_db)):
+    """站点日记录入 —— 以 `published_at` 为日期键，落为 `kind=journal`（DM §6）"""
+    from app.services.library_export import export_library_item
+
+    text_body = (body.content or "").strip()
+    if not text_body:
+        return error_response(400, "日记正文不能为空")
+
+    now = utcnow()
+    pub_dt = _parse_iso_naive(body.date) if body.date else now
+    if pub_dt is None and body.date:
+        try:
+            pub_dt = datetime.strptime(body.date.strip()[:10], "%Y-%m-%d")
+        except ValueError:
+            pub_dt = now
+    pub_dt = pub_dt or now
+
+    title = (body.title or "").strip()
+    if not title:
+        first_line = re.sub(r"^#+\s*", "", text_body.splitlines()[0].strip())
+        title = first_line[:80] if len(first_line) <= 40 else pub_dt.strftime("%Y-%m-%d 日记")
+
+    source = _get_or_create_user_source(db, SourceType.USER_JOURNAL.value, "个人日记")
+    ext_id = f"journal:{hashlib.sha256(f'{pub_dt.isoformat()}:{title}:{now.isoformat()}'.encode('utf-8')).hexdigest()[:24]}"
+
+    item = ContentItem(
+        id=uuid.uuid4().hex,
+        kind=ContentKind.JOURNAL.value,
+        source_id=source.id,
+        title=title,
+        external_id=ext_id,
+        body=text_body,
+        raw_data={"date": pub_dt.strftime("%Y-%m-%d"), "submitted_at": now.isoformat()},
+        published_at=pub_dt,
+        collected_at=now,
+        pipeline_status=PipelineItemStatus.READY.value,
+    )
+    db.add(item)
+    db.flush()
+
+    if body.tags:
+        clean_tags = [t.strip() for t in body.tags if t and t.strip()]
+        if clean_tags:
+            set_attitude(db, item, "tags", clean_tags, origin="manual")
+
+    db.commit()
+    export_library_item(db, item)
+    st = db.get(ItemState, item.id)
+    return {
+        "code": 0,
+        "data": {
+            "id": item.id,
+            "content_id": item.id,
+            "kind": item.kind,
+            "title": item.title,
+            "body": item.body,
+            "tags": list(st.tags or []) if st else [],
+            "published_at": item.published_at.isoformat() if item.published_at else None,
+        },
+        "message": "日记已保存",
+    }
+
+
+@router.post("/brief")
+def deliver_brief(body: BriefCreateRequest, db: Session = Depends(get_db)):
+    """the-one 认知产物（brief / 市场扫描）幂等投递接口 —— 落为 `kind=brief`（D17）"""
+    title = (body.title or "").strip()
+    text_body = (body.content or "").strip()
+    if not title or not text_body:
+        return error_response(400, "title 与 content 不能为空")
+
+    source = _get_or_create_user_source(db, SourceType.SYSTEM_NOTIFICATION.value, "系统简报")
+    now = utcnow()
+    pub_dt = _parse_iso_naive(body.published_at) or now
+    day_key = pub_dt.strftime("%Y-%m-%d")
+    brief_hash = hashlib.sha256(f"{title}:{day_key}".encode("utf-8")).hexdigest()[:20]
+    ext_id = (body.external_id or "").strip() or f"brief:{body.subtype or 'daily'}:{brief_hash}"
+
+    existing = (
+        db.query(ContentItem)
+        .filter(ContentItem.source_id == source.id, ContentItem.external_id == ext_id)
+        .first()
+    )
+    raw = {"subtype": body.subtype or "daily", "ref": body.ref, "delivered_at": now.isoformat()}
+    if existing:
+        existing.title = title
+        existing.body = text_body
+        existing.url = body.url
+        existing.raw_data = raw
+        existing.published_at = pub_dt
+        existing.updated_at = now
+        db.commit()
+        return {"code": 0, "data": {"content_id": existing.id, "updated": True}, "message": "简报已更新"}
+
+    item = ContentItem(
+        id=uuid.uuid4().hex,
+        kind=ContentKind.BRIEF.value,
+        source_id=source.id,
+        title=title,
+        external_id=ext_id,
+        url=body.url,
+        body=text_body,
+        raw_data=raw,
+        published_at=pub_dt,
+        collected_at=now,
+        pipeline_status=PipelineItemStatus.READY.value,
+    )
+    db.add(item)
+    db.commit()
+    return {"code": 0, "data": {"content_id": item.id, "updated": False}, "message": "简报已投递"}
+
+
 # ─── 单条内容详情、标记、事件更正与领域动作（参数路径在全部字面路径之后） ────
 
 def _serialize_full_film(db: Session, content: ContentItem) -> dict:
@@ -1905,6 +2168,7 @@ def get_content(content_id: str, db: Session = Depends(get_db)):
 
     promoted_doc = find_promoted_doc(db, content_id)
     data["promoted_doc_id"] = promoted_doc.id if promoted_doc else None
+    data["latest_judgment"] = _batch_load_latest_judgments(db, [content_id]).get(content_id)
 
     derived_link = (
         db.query(ItemLink)
@@ -2322,6 +2586,188 @@ def update_note(content_id: str, body: ContentNoteUpdate, db: Session = Depends(
     set_attitude(db, item, "note", body.user_note, origin="manual")
     db.commit()
     return {"code": 0, "data": None, "message": "ok"}
+
+
+@router.put("/{content_id}")
+def update_content_record(
+    content_id: str,
+    body: ContentRecordUpdateRequest,
+    db: Session = Depends(get_db),
+):
+    """编辑记录类条目（备忘 `note`、日记 `journal`、文库 `doc`、书签 `bookmark`，D28）"""
+    from app.services.library_export import export_library_item
+
+    item = db.get(ContentItem, content_id)
+    if not item:
+        return error_response(404, "Content not found")
+
+    editable_kinds = {
+        ContentKind.NOTE.value,
+        ContentKind.JOURNAL.value,
+        ContentKind.DOC.value,
+        ContentKind.BOOKMARK.value,
+    }
+    if item.kind not in editable_kinds:
+        return error_response(400, f"kind={item.kind} 不支持直接编辑正文，请使用标记接口")
+
+    raw_patch = body.model_dump(exclude_unset=True)
+    if "title" in raw_patch and body.title is not None and body.title.strip():
+        item.title = body.title.strip()
+    if "body" in raw_patch:
+        item.body = body.body
+    if "url" in raw_patch:
+        item.url = (body.url or "").strip() or None
+    if "published_at" in raw_patch and body.published_at:
+        dt = _parse_iso_naive(body.published_at)
+        if dt is None:
+            try:
+                dt = datetime.strptime(body.published_at.strip()[:10], "%Y-%m-%d")
+            except ValueError:
+                dt = None
+        if dt:
+            item.published_at = dt
+    if "tags" in raw_patch:
+        clean_tags = [t.strip() for t in (body.tags or []) if t and t.strip()]
+        set_attitude(db, item, "tags", clean_tags, origin="manual")
+    if "status" in raw_patch:
+        try:
+            set_attitude(db, item, "status", body.status, origin="manual")
+        except ValueError as e:
+            db.rollback()
+            return error_response(400, str(e))
+
+    item.updated_at = utcnow()
+    db.commit()
+    export_library_item(db, item)
+    st = db.get(ItemState, content_id)
+    return {
+        "code": 0,
+        "data": {
+            "id": item.id,
+            "kind": item.kind,
+            "title": item.title,
+            "body": item.body,
+            "url": item.url,
+            "published_at": item.published_at.isoformat() if item.published_at else None,
+            "state": _serialize_state(st),
+        },
+        "message": "已更新",
+    }
+
+
+@router.post("/{content_id}/lead")
+def mark_lead(
+    content_id: str,
+    toggle: bool = Query(False, description="若为 true 则翻转当前线索状态"),
+    db: Session = Depends(get_db),
+):
+    """打线索 —— 追加 `set:lead=true` 事件（`toggle=true` 时支持一键翻转，goal/40-流程 §1.7）"""
+    item = db.get(ContentItem, content_id)
+    if not item:
+        return error_response(404, "Content not found")
+
+    st = db.get(ItemState, content_id)
+    cur_lead = bool(st and st.lead_at is not None)
+    next_val: bool | None = (None if cur_lead else True) if toggle else True
+    set_attitude(db, item, "lead", next_val, origin="manual")
+    db.commit()
+    st_after = db.get(ItemState, content_id)
+    return {
+        "code": 0,
+        "data": {
+            "content_id": content_id,
+            "is_lead": bool(st_after and st_after.lead_at is not None),
+            "lead_at": st_after.lead_at.isoformat() if (st_after and st_after.lead_at) else None,
+        },
+        "message": "已标记为线索" if next_val else "已取消线索",
+    }
+
+
+@router.delete("/{content_id}/lead")
+def unmark_lead(content_id: str, db: Session = Depends(get_db)):
+    """取消线索 —— 追加 `set:lead=null` 事件（goal/40-流程 §1.7）"""
+    item = db.get(ContentItem, content_id)
+    if not item:
+        return error_response(404, "Content not found")
+    set_attitude(db, item, "lead", None, origin="manual")
+    db.commit()
+    return {
+        "code": 0,
+        "data": {"content_id": content_id, "is_lead": False, "lead_at": None},
+        "message": "已取消线索",
+    }
+
+
+@router.post("/{content_id}/judgment")
+def submit_judgment(
+    content_id: str,
+    body: JudgmentCreateRequest,
+    db: Session = Depends(get_db),
+):
+    """the-one 投递研判结论 —— 追加 `judged` 事件；备忘默认同步置 `status=processed`（D13, D17）"""
+    from app.services.library_export import export_library_item
+
+    item = db.get(ContentItem, content_id)
+    if not item:
+        return error_response(404, "Content not found")
+
+    conclusion = (body.text or body.summary or "").strip()
+    if not conclusion:
+        return error_response(400, "研判结论 text 不能为空")
+
+    origin = (body.origin or "avatar:digest").strip()
+    if not (origin == "manual" or origin.startswith("avatar:")):
+        return error_response(400, "研判事件 origin 必须为 avatar:<skill> 或 manual")
+
+    meta = {
+        k: v
+        for k, v in {
+            "verdict": body.verdict,
+            "tracking_line": body.tracking_line,
+            "ref": body.ref,
+        }.items()
+        if v is not None and v != ""
+    }
+
+    ev = append_event(
+        db,
+        content_id,
+        "judged",
+        origin=origin,
+        at=utcnow(),
+        text=conclusion,
+        meta=meta or None,
+    )
+
+    should_mark_processed = (
+        body.mark_processed
+        if body.mark_processed is not None
+        else (item.kind == ContentKind.NOTE.value)
+    )
+    if should_mark_processed and item.kind == ContentKind.NOTE.value:
+        set_attitude(db, item, "status", "processed", origin=origin)
+
+    db.commit()
+    export_library_item(db, item)
+    st = db.get(ItemState, content_id)
+    return {
+        "code": 0,
+        "data": {
+            "content_id": content_id,
+            "event_id": ev.id,
+            "judgment": {
+                "id": ev.id,
+                "text": ev.text,
+                "verdict": meta.get("verdict"),
+                "tracking_line": meta.get("tracking_line"),
+                "ref": meta.get("ref"),
+                "origin": ev.origin,
+                "at": ev.at.isoformat() if ev.at else None,
+            },
+            "status": st.status if st else None,
+        },
+        "message": "研判结论已回流",
+    }
 
 
 # ─── 单条领域非通用动作（影视元数据/重新识别/豆瓣、图书元数据、分析与对话） ──

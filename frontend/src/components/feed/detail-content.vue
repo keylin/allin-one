@@ -8,6 +8,7 @@ import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import { formatTimeFull, formatTimeShort } from '@/utils/time'
 import { useToast } from '@/composables/useToast'
+import JudgmentBadge from '@/components/common/judgment-badge.vue'
 
 const props = defineProps({
   item: { type: Object, required: true },
@@ -18,7 +19,7 @@ const props = defineProps({
   applyingEnrich: { default: null },
 })
 
-const emit = defineEmits(['favorite', 'enrich', 'apply-enrich', 'close-enrich', 'back'])
+const emit = defineEmits(['favorite', 'lead', 'enrich', 'apply-enrich', 'close-enrich', 'back'])
 const toast = useToast()
 
 // Markdown & DOMPurify setup
@@ -408,6 +409,20 @@ defineExpose({ resetViewMode })
         {{ currentViewLabel === '处理版' ? '查看原文' : '查看处理版' }}
       </button>
 
+      <!-- 线索按钮 -->
+      <button
+        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-all"
+        :class="item.is_lead
+          ? 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:border-slate-300'"
+        @click="emit('lead')"
+      >
+        <svg class="w-3.5 h-3.5" :fill="item.is_lead ? 'currentColor' : 'none'" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M3 3v1.5M3 21v-6m0 0l2.77-.693a9 9 0 016.208.682l.108.054a9 9 0 006.086.71l3.114-.732a48.524 48.524 0 01-.005-10.499l-3.11.732a9 9 0 01-6.085-.711l-.108-.054a9 9 0 00-6.208-.682L3 4.5M3 15V4.5" />
+        </svg>
+        {{ item.is_lead ? '已标线索' : '打线索' }}
+      </button>
+
       <!-- 收藏按钮 -->
       <button
         class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-all"
@@ -540,6 +555,11 @@ defineExpose({ resetViewMode })
       </Transition>
     </div>
 
+    <!-- the-one 研判结论回流展示 -->
+    <div v-if="item.latest_judgment" :class="isMobileOverlay ? 'px-4 py-2' : 'mb-3'">
+      <JudgmentBadge :judgment="item.latest_judgment" variant="callout" />
+    </div>
+
     <!-- 正文内容（智能选择最佳版本） -->
     <div v-if="displayedBodyHtml" class="relative" :class="isMobileOverlay ? 'px-4 py-2' : 'bg-white rounded-xl p-6 shadow-sm border border-slate-100'">
       <div v-if="hasBothVersions && !isMobileOverlay" class="absolute top-4 right-4 z-10">
@@ -559,8 +579,17 @@ defineExpose({ resetViewMode })
     <!-- 弹性间距：内容短时将按钮推到下半屏 -->
     <div v-if="isMobileOverlay" class="flex-1"></div>
 
-    <!-- 移动端操作按钮栏（收藏 + 原文） -->
+    <!-- 移动端操作按钮栏（线索 + 收藏 + 原文） -->
     <div v-if="isMobileOverlay" class="px-4 py-3 flex items-center justify-center gap-3">
+      <button
+        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-all"
+        :class="item.is_lead
+          ? 'bg-indigo-50 text-indigo-700 border-indigo-200 active:bg-indigo-100'
+          : 'bg-white text-slate-600 border-slate-200 active:bg-slate-50'"
+        @click="emit('lead')"
+      >
+        {{ item.is_lead ? '★ 已标线索' : '打线索' }}
+      </button>
       <button
         class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-all"
         :class="item.is_favorited

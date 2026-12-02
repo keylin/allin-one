@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { formatTimeShort } from '@/utils/time'
 import ContentMetaRow from '@/components/common/content-meta-row.vue'
+import JudgmentBadge from '@/components/common/judgment-badge.vue'
 
 const props = defineProps({
   item: { type: Object, required: true },
@@ -9,7 +10,7 @@ const props = defineProps({
   compact: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['click', 'favorite', 'tag-click'])
+const emit = defineEmits(['click', 'favorite', 'lead', 'tag-click'])
 
 function handleCardClick() {
   emit('click', props.item)
@@ -114,7 +115,20 @@ function onThumbError(e) {
       <span class="text-xs text-slate-400 shrink-0 truncate max-w-[80px]">{{ item.source_name || '' }}</span>
       <span v-if="relTime" class="text-xs text-slate-400 shrink-0 whitespace-nowrap">{{ relTime }}</span>
 
-      <!-- 收藏 -->
+      <!-- 线索 & 收藏 -->
+      <span v-if="item.latest_judgment" class="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 font-medium">
+        {{ item.latest_judgment.verdict || '已研判' }}
+      </span>
+      <button
+        class="shrink-0 p-2 md:p-0.5 rounded transition-all duration-200"
+        :class="item.is_lead ? 'text-indigo-500 hover:text-indigo-600' : 'text-slate-200 hover:text-indigo-500'"
+        :title="item.is_lead ? '取消线索' : '标记为线索'"
+        @click.stop="emit('lead', item.id)"
+      >
+        <svg class="w-3.5 h-3.5" :fill="item.is_lead ? 'currentColor' : 'none'" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.6">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M3 3v1.5M3 21v-6m0 0l2.77-.693a9 9 0 016.208.682l.108.054a9 9 0 006.086.71l3.114-.732a48.524 48.524 0 01-.005-10.499l-3.11.732a9 9 0 01-6.085-.711l-.108-.054a9 9 0 00-6.208-.682L3 4.5M3 15V4.5" />
+        </svg>
+      </button>
       <button
         class="shrink-0 p-2 md:p-0.5 rounded transition-all duration-200"
         :class="item.is_favorited ? 'text-amber-400 hover:text-amber-500' : 'text-slate-200 hover:text-amber-400'"
@@ -193,6 +207,17 @@ function onThumbError(e) {
 
           <button
             class="shrink-0 p-2 md:p-1 rounded-lg transition-all duration-200"
+            :class="item.is_lead ? 'text-indigo-500 hover:text-indigo-600 hover:bg-indigo-50' : 'text-slate-200 hover:text-indigo-500 hover:bg-slate-50'"
+            :title="item.is_lead ? '取消线索' : '标记为线索'"
+            @click.stop="emit('lead', item.id)"
+          >
+            <svg class="w-4 h-4 md:w-3.5 md:h-3.5" :fill="item.is_lead ? 'currentColor' : 'none'" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.6">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 3v1.5M3 21v-6m0 0l2.77-.693a9 9 0 016.208.682l.108.054a9 9 0 006.086.71l3.114-.732a48.524 48.524 0 01-.005-10.499l-3.11.732a9 9 0 01-6.085-.711l-.108-.054a9 9 0 00-6.208-.682L3 4.5M3 15V4.5" />
+            </svg>
+          </button>
+
+          <button
+            class="shrink-0 p-2 md:p-1 rounded-lg transition-all duration-200"
             :class="item.is_favorited ? 'text-amber-400 hover:text-amber-500 hover:bg-amber-50' : 'text-slate-200 hover:text-amber-400 hover:bg-slate-50'"
             @click.stop="emit('favorite', item.id)"
           >
@@ -213,6 +238,7 @@ function onThumbError(e) {
           <p v-else-if="(item.pipeline_status || item.status) === 'processing'" class="text-xs text-indigo-400 italic">
             正在处理...
           </p>
+          <JudgmentBadge v-if="item.latest_judgment" :judgment="item.latest_judgment" variant="inline" class="mt-1.5" />
         </div>
 
         <!-- 第三行：元信息 -->

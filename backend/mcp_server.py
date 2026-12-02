@@ -422,6 +422,30 @@ def list_items(
             )
 
             result_items = []
+            judged_map: dict[str, dict] = {}
+            row_ids = [item.id for item, _ in rows]
+            if row_ids:
+                jev_by: dict[str, list[ItemEvent]] = {}
+                for ev in (
+                    db.query(ItemEvent)
+                    .filter(
+                        ItemEvent.content_id.in_(row_ids),
+                        ItemEvent.type.in_(["judged", "amend", "retract"]),
+                    )
+                    .all()
+                ):
+                    jev_by.setdefault(ev.content_id, []).append(ev)
+                for jcid, jevs in jev_by.items():
+                    js = [e for e in resolve_effective_events(jevs) if e.type == "judged"]
+                    if js:
+                        last = max(js, key=lambda e: (e.at or datetime.min, e.created_at))
+                        judged_map[jcid] = {
+                            "text": last.text,
+                            "verdict": last.meta.get("verdict"),
+                            "tracking_line": last.meta.get("tracking_line"),
+                            "ref": last.meta.get("ref"),
+                            "at": str(last.at) if last.at else None,
+                        }
             for item, st in rows:
                 analysis = _extract_analysis(item)
                 summary = analysis["summary"] or (item.body or "")[:300]
@@ -443,6 +467,7 @@ def list_items(
                         "is_favorited": bool(st and st.favorited_at is not None),
                         "is_lead": bool(st and st.lead_at is not None),
                         "is_read": bool(st and st.status == "read"),
+                        "latest_judgment": judged_map.get(item.id),
                     }
                 )
 

@@ -276,11 +276,16 @@ def get_push_sync_status(
     )
     total_annotations = _count_book_annotations(db, sids)
     last_sync = max((s.last_collected_at for s in sources if s.last_collected_at), default=None)
+    last_sync_iso = (
+        f"{last_sync.isoformat()}Z"
+        if last_sync and not last_sync.isoformat().endswith(("Z", "+00:00"))
+        else (last_sync.isoformat() if last_sync else None)
+    )
     return {
         "code": 0,
         "data": {
             "source_id": sources[0].id,
-            "last_sync_at": last_sync.isoformat() if last_sync else None,
+            "last_sync_at": last_sync_iso,
             "total_items": total_items,
             "total_books": total_items,
             "total_annotations": total_annotations,
@@ -297,7 +302,7 @@ async def push_sync(body: PushSyncRequest, db: Session = Depends(get_db)):
         return error_response(404, "同步源不存在")
 
     spec = get_spec(source.source_type)
-    if not spec or not spec.implemented or spec.runner != Runner.PUSH:
+    if not spec or not spec.implemented or not spec.accepts_push:
         return error_response(400, f"数据源 {source.source_type} 不接受外部推送")
 
     lock = _sync_locks[body.source_id]
@@ -306,17 +311,17 @@ async def push_sync(body: PushSyncRequest, db: Session = Depends(get_db)):
 
     raw_payload = body.model_dump(exclude_none=True)
     async with lock:
-        if spec.push_domain == "ebook":
+        if spec.domain == "ebook":
             payload_items = body.books if body.books is not None else (body.items or [])
             stats = run_push_sync(db, source, upsert_ebooks, payload_items, raw_payload=raw_payload)
-        elif spec.push_domain == "video":
+        elif spec.domain == "video":
             payload_items = body.videos if body.videos is not None else (body.items or [])
             stats = run_push_sync(db, source, upsert_videos, payload_items, raw_payload=raw_payload)
-        elif spec.push_domain == "bookmark":
+        elif spec.domain == "bookmark":
             payload_items = body.bookmarks if body.bookmarks is not None else (body.items or [])
             stats = run_push_sync(db, source, upsert_bookmarks, payload_items, raw_payload=raw_payload)
         else:
-            return error_response(400, f"未知推送领域: {spec.push_domain}")
+            return error_response(400, f"未知推送领域: {spec.domain}")
 
     return {"code": 0, "data": stats, "message": "同步完成"}
 

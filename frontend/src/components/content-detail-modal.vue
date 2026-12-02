@@ -1,11 +1,12 @@
 <script setup>
 import { ref, computed, watch, watchEffect, toRef, onBeforeUnmount } from 'vue'
-import { getContent } from '@/api/content'
+import { getContent, toggleLead } from '@/api/content'
 import { useScrollLock } from '@/composables/useScrollLock'
 import { useContentChat } from '@/composables/useContentChat'
 import { useDoubleTapClose } from '@/composables/useDoubleTapClose'
 import { useToast } from '@/composables/useToast'
 import ChatPanel from '@/components/feed/chat-panel.vue'
+import JudgmentBadge from '@/components/common/judgment-badge.vue'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import dayjs from 'dayjs'
@@ -372,6 +373,20 @@ function toggleContentView() {
 function handleFavorite() {
   if (!props.contentId) return
   emit('favorite', props.contentId)
+  if (content.value) content.value.is_favorited = !content.value.is_favorited
+}
+
+async function handleToggleLead() {
+  if (!content.value?.id) return
+  const prev = content.value.is_lead
+  content.value.is_lead = !prev
+  try {
+    const res = await toggleLead(content.value.id)
+    if (res.code === 0) content.value.is_lead = res.data.is_lead
+    else content.value.is_lead = prev
+  } catch {
+    content.value.is_lead = prev
+  }
 }
 
 function formatTime(t) {
@@ -477,6 +492,9 @@ function formatTime(t) {
               :playback-position="savedPlaybackPos"
             />
 
+            <!-- the-one 研判回流结论 -->
+            <JudgmentBadge v-if="content.latest_judgment" :judgment="content.latest_judgment" variant="callout" />
+
             <!-- AI 分析结果 -->
             <div v-if="content.analysis_result" class="bg-gradient-to-r from-indigo-50 to-purple-50 rounded-xl p-4 md:p-6 border border-indigo-100">
               <h3 class="text-base font-semibold text-slate-900 mb-4 flex items-center gap-2">
@@ -563,6 +581,14 @@ function formatTime(t) {
         <!-- Footer -->
         <div class="flex items-center justify-between px-3 py-2.5 md:p-6 border-t border-slate-100">
           <div class="flex items-center gap-1 md:gap-2">
+            <button
+              v-if="content"
+              class="px-2.5 md:px-3.5 py-1.5 md:py-2 text-xs md:text-sm font-medium rounded-lg transition-colors"
+              :class="content.is_lead ? 'text-indigo-700 bg-indigo-50 hover:bg-indigo-100' : 'text-slate-500 hover:bg-slate-100'"
+              @click="handleToggleLead"
+            >
+              {{ content.is_lead ? '★ 已标线索' : '打线索' }}
+            </button>
             <button
               v-if="content"
               class="px-2.5 md:px-4 py-1.5 md:py-2 text-xs md:text-sm font-medium rounded-lg transition-colors"

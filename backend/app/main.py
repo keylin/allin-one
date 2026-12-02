@@ -25,10 +25,12 @@ from app.api.routes import (
     dashboard,
     export as export_router,
     finance,
+    library,
     opml,
     sources,
     sync,
     system_settings,
+    timeline,
 )
 
 setup_logging("backend")
@@ -51,6 +53,8 @@ async def lifespan(app: FastAPI):
     init_db()
     from app.services.blob_store import blobs_dir
     blobs_dir()
+    from app.services.library_export import export_root_dir
+    export_root_dir()
 
     # 初始化 Procrastinate schema (首次运行自动创建 procrastinate_* 表)
     from app.tasks.procrastinate_app import proc_app
@@ -182,6 +186,12 @@ async def health_check():
     all_ok = all(v == "ok" for v in (checks.get("database"), checks.get("rsshub"), checks.get("browserless")))
     return {"status": "ok" if all_ok else "degraded", "checks": checks}
 
+
+@app.get("/api/health")
+async def api_health_check():
+    """供 Fountain 等带 API Key 的客户端测试连通性（与 /health 同一实现，但走 API Key 认证）"""
+    return await health_check()
+
 # API Routes
 app.include_router(dashboard.router, prefix="/api/dashboard", tags=["dashboard"])
 app.include_router(export_router.router, prefix="/api/sources", tags=["sources"])
@@ -190,6 +200,8 @@ app.include_router(sources.router, prefix="/api/sources", tags=["sources"])
 app.include_router(content.router, prefix="/api/content", tags=["content"])
 app.include_router(assets.router, prefix="/api/assets", tags=["assets"])
 app.include_router(sync.router, prefix="/api/sync", tags=["sync"])
+app.include_router(library.router, prefix="/api/library", tags=["library"])
+app.include_router(timeline.router, prefix="/api/timeline", tags=["timeline"])
 app.include_router(system_settings.router, prefix="/api/settings", tags=["settings"])
 app.include_router(finance.router, prefix="/api/finance", tags=["finance"])
 app.include_router(credentials.router, prefix="/api/credentials", tags=["credentials"])

@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.core.time import utcnow
 from app.models.content import Asset, ContentItem, ItemEvent, ItemLink, ItemState, SourceConfig
-from app.models.kinds import period_retention_kinds
+from app.models.kinds import forever_retention_kinds, period_retention_kinds
 from app.services.blob_store import compress_asset, maybe_gc_blob
 
 logger = logging.getLogger(__name__)
@@ -146,6 +146,12 @@ def delete_items_with_blobs(db: Session, content_ids: list[str]) -> int:
         .filter(Asset.content_id.in_(content_ids), Asset.path.isnot(None))
         .all()
     }
+    kinds_by_id = {
+        cid: kind
+        for cid, kind in db.query(ContentItem.id, ContentItem.kind)
+        .filter(ContentItem.id.in_(content_ids))
+        .all()
+    }
     deleted = (
         db.query(ContentItem)
         .filter(ContentItem.id.in_(content_ids))
@@ -154,6 +160,14 @@ def delete_items_with_blobs(db: Session, content_ids: list[str]) -> int:
     db.commit()
     for sha in blob_shas:
         maybe_gc_blob(db, sha)
+
+    # 永久资料库条目的派生 Markdown 导出随删除一并移除（DM §7）
+    from app.services.library_export import remove_exported_item
+
+    forever = set(forever_retention_kinds())
+    for cid, kind in kinds_by_id.items():
+        if kind in forever:
+            remove_exported_item(cid, kind)
     return deleted
 
 

@@ -357,8 +357,13 @@ async function handleBatchRead() {
   toast.success('已标记为已读')
 }
 
-// --- 详情弹层 ---
+// --- 详情弹层（已晋升文库的文章直接跳转到文库条目，D28） ---
 function selectItem(item) {
+  if (item.promoted_doc_id) {
+    incrementView(item.promoted_doc_id).catch(() => {})
+    router.push({ path: '/library', query: { id: item.promoted_doc_id } })
+    return
+  }
   selectedId.value = item.id
   modalVisible.value = true
   incrementView(item.id).catch(() => {})

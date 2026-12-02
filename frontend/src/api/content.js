@@ -170,3 +170,33 @@ export function chatWithContent(contentId, messages, onChunk, onDone, onError) {
 
   return controller
 }
+
+// ─── 阶段二：备忘 / 日记 / 线索 / 研判回流 ────────────────────────────────
+
+export function createMemo(data) {
+  return api.post('/content/memo', data)
+}
+
+export function createJournal(data) {
+  return api.post('/content/journal', data)
+}
+
+export function updateContentRecord(id, data) {
+  return api.put(`/content/${id}`, data)
+}
+
+export function toggleLead(id) {
+  return api.post(`/content/${id}/lead`, null, { params: { toggle: true } })
+}
+
+export function removeLead(id) {
+  return api.delete(`/content/${id}/lead`)
+}
+
+export function submitJudgment(id, data) {
+  return api.post(`/content/${id}/judgment`, data)
+}
+
+export function deleteContent(id) {
+  return api.delete(`/content/${id}`)
+}

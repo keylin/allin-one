@@ -66,6 +66,7 @@ class ContentResponse(BaseModel):
     is_unread: bool = True
     user_note: Optional[str] = None
     promoted_doc_id: Optional[str] = None
+    latest_judgment: Optional[dict[str, Any]] = None
 
     # 列表摘要与资源视图
     summary_text: Optional[str] = None

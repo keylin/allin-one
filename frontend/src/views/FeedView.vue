@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { listContent, getContent, toggleFavorite, listSourceOptions, enrichContent, applyEnrichment, getContentStats, markAllRead, incrementView } from '@/api/content'
+import { listContent, getContent, toggleFavorite, toggleLead, listSourceOptions, enrichContent, applyEnrichment, getContentStats, markAllRead, incrementView } from '@/api/content'
 import { useContentFilterStore } from '@/stores/contentFilter'
 import { useToast } from '@/composables/useToast'
 import { usePullToRefresh } from '@/composables/usePullToRefresh'
@@ -456,6 +456,37 @@ async function handleFavorite(id) {
 async function handleDetailFavorite() {
   if (!selectedId.value) return
   await handleFavorite(selectedId.value)
+}
+
+async function handleLead(id) {
+  const item = items.value.find(i => i.id === id)
+  const wasLead = item ? !!item.is_lead : !!(detailContent.value && detailContent.value.is_lead)
+  if (item) item.is_lead = !wasLead
+  if (detailContent.value && detailContent.value.id === id) {
+    detailContent.value.is_lead = !wasLead
+  }
+  try {
+    const res = await toggleLead(id)
+    if (res.code === 0) {
+      if (item) item.is_lead = res.data.is_lead
+      if (detailContent.value && detailContent.value.id === id) {
+        detailContent.value.is_lead = res.data.is_lead
+      }
+    } else {
+      if (item) item.is_lead = wasLead
+      if (detailContent.value && detailContent.value.id === id) detailContent.value.is_lead = wasLead
+      toastError('标记线索失败')
+    }
+  } catch {
+    if (item) item.is_lead = wasLead
+    if (detailContent.value && detailContent.value.id === id) detailContent.value.is_lead = wasLead
+    toastError('网络错误，线索标记已回滚')
+  }
+}
+
+async function handleDetailLead() {
+  if (!selectedId.value) return
+  await handleLead(selectedId.value)
 }
 
 // --- Enrich methods ---
@@ -1167,6 +1198,7 @@ onUnmounted(() => {
               data-feed-card
               @click="selectItem"
               @favorite="handleFavorite"
+              @lead="handleLead"
               @tag-click="handleTagClick"
             />
 
@@ -1227,6 +1259,7 @@ onUnmounted(() => {
               :show-enrich-modal="showEnrichModal"
               :applying-enrich="applyingEnrich"
               @favorite="handleDetailFavorite"
+              @lead="handleDetailLead"
               @enrich="handleEnrich"
               @apply-enrich="handleApplyEnrich"
               @close-enrich="closeEnrichModal"
@@ -1317,6 +1350,7 @@ onUnmounted(() => {
                 :applying-enrich="applyingEnrich"
                 @back="closeMobileDetail"
                 @favorite="handleDetailFavorite"
+                @lead="handleDetailLead"
                 @enrich="handleEnrich"
                 @apply-enrich="handleApplyEnrich"
                 @close-enrich="closeEnrichModal"

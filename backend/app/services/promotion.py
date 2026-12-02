@@ -371,6 +371,11 @@ def execute_promotion(db: Session, doc_id: str) -> tuple[bool, str]:
         doc.pipeline_status = PipelineItemStatus.READY.value
         doc.updated_at = utcnow()
         db.commit()
+        try:
+            from app.services.library_export import export_library_item
+            export_library_item(db, doc)
+        except Exception as e:
+            logger.warning(f"[promotion] export_library_item failed for doc={doc.id}: {e}")
         return True, "ready"
 
     doc.pipeline_status = PipelineItemStatus.FAILED.value
