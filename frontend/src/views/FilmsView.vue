@@ -291,7 +291,7 @@ const enrichHint = computed(() => {
   const n = stats.value?.unenriched ?? 0
   const p = stats.value?.partial ?? 0
   const f = stats.value?.enrich_failed ?? 0
-  if (!stats.value?.tmdb_configured && n > 0) return `未配置 TMDb API Key，无法补全${p ? `（${p} 部只有海报和 ID）` : ''}；去系统设置 · 影视资料库填写`
+  if (!stats.value?.tmdb_configured && n > 0) return `未配置 TMDb API Key，无法补全${p ? `（${p} 部只有海报和 ID）` : ''}；去设置 · 影视资料库填写`
   if (n > 0) return `${n} 部可补全，点击开始`
   if (f > 0) return `没有可批量补全的记录；${f} 部 TMDb 搜不到，可在详情里单条重试`
   return '所有记录都有完整元数据'

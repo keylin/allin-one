@@ -88,7 +88,7 @@ const res = await listSources({ page: 1, page_size: 20 })  // res = {code, data,
 | /ebook/:id        | ebook-detail-view.vue | 书籍详情         |
 | /films            | FilmsView.vue        | 影视资料库（侧栏·影视库） |
 | /sources          | SourcesView.vue      | 数据源管理：采集源 + 同步源双页签（侧栏·数据源，D40） |
-| /settings         | SettingsView.vue     | 系统设置（侧栏·系统设置） |
+| /settings         | SettingsView.vue     | 设置（侧栏底栏·设置，与登录/登出并列，D40） |
 
 旧路由兼容: `/annotations` → `/reading`, `/sync` → `/sources?tab=sync`（`/media` 与 `/pipelines` 已于 v2 裁撤，见 D28/D38）
 
