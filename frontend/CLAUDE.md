@@ -81,7 +81,7 @@ const res = await listSources({ page: 1, page_size: 20 })  // res = {code, data,
 | /memos            | MemosView.vue        | 个人备忘录入与处理流转（顶栏·备忘，D39） |
 | /timeline         | TimelineView.vue     | 单日回看与行为状态聚合（顶栏·穿越，D39） |
 | /dashboard        | DashboardView.vue    | 统计概览、告警（侧栏·仪表盘） |
-| /finance          | FinanceView.vue      | 行情与宏观时序展示（侧栏·数据，D40） |
+| /finance          | FinanceView.vue      | 行情与宏观时序展示（侧栏·数据仓，D40） |
 | /content          | ContentView.vue      | 内容收件箱表格管理（侧栏·信息箱，D40） |
 | /library          | LibraryView.vue      | 永久留存文章与文档（侧栏·文档库，D40） |
 | /ebook            | EbookView.vue        | 书架管理（侧栏·图书馆） |
