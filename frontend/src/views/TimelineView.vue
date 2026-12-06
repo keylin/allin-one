@@ -3,7 +3,7 @@ import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getTimeline, getActiveDates } from '@/api/timeline'
 import { toggleFavorite, incrementView } from '@/api/content'
-import { localDateStr } from '@/utils/markdown'
+import { localDateStr, renderMarkdown } from '@/utils/markdown'
 import { useToast } from '@/composables/useToast'
 import ContentDetailModal from '@/components/content-detail-modal.vue'
 
@@ -125,6 +125,9 @@ const activeMonthDays = computed(() => {
     .filter(x => x.total > 0)
     .sort((a, b) => a.date.localeCompare(b.date))
 })
+
+const briefItems = computed(() => (timeline.value.items || []).filter(i => i.kind === 'brief'))
+const personalItems = computed(() => (timeline.value.items || []).filter(i => i.kind !== 'brief'))
 
 async function loadTimeline(opts = {}) {
   const withFeed = opts.withFeed ?? feedExpanded.value
@@ -353,6 +356,33 @@ onMounted(() => {
             <p class="mt-1 text-xs text-slate-400">可点击「上一痕迹」回看最近活跃的一天，或在顶栏随手记一条备忘</p>
           </div>
 
+          <!-- 0) 当日简报与综合总结（brief，置顶展示） -->
+          <div v-if="briefItems.length" class="space-y-3">
+            <div
+              v-for="b in briefItems"
+              :key="b.id"
+              class="bg-white rounded-2xl border border-indigo-200/80 shadow-sm p-5 md:p-6 space-y-3"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="text-xs font-semibold px-2.5 py-0.5 rounded-md bg-indigo-50 text-indigo-700 shrink-0">
+                    当日简报
+                  </span>
+                  <h3 class="text-base font-bold text-slate-900 truncate">{{ b.title }}</h3>
+                </div>
+                <button
+                  class="text-xs text-indigo-600 hover:text-indigo-800 shrink-0"
+                  @click="openItem(b)"
+                >展开详情</button>
+              </div>
+              <div
+                v-if="b.body || b.excerpt"
+                class="prose prose-sm max-w-none text-slate-700 leading-relaxed"
+                v-html="renderMarkdown(b.body || b.excerpt)"
+              />
+            </div>
+          </div>
+
           <!-- 1) 当日互动事件流 -->
           <div v-if="timeline.events.length" class="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
             <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
@@ -415,11 +445,11 @@ onMounted(() => {
           </div>
 
           <!-- 2) 当天新增/产出的个人条目（按 kinds.timeline 模式分层展示） -->
-          <div v-if="timeline.items.length" class="space-y-3">
-            <h3 class="text-sm font-semibold text-slate-800 px-1">当日个人记录与入藏 ({{ timeline.items.length }})</h3>
+          <div v-if="personalItems.length" class="space-y-3">
+            <h3 class="text-sm font-semibold text-slate-800 px-1">当日个人记录与入藏 ({{ personalItems.length }})</h3>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               <div
-                v-for="it in timeline.items"
+                v-for="it in personalItems"
                 :key="it.id"
                 class="bg-white rounded-xl border border-slate-200/80 p-4 hover:border-indigo-200 hover:shadow-sm transition-all duration-200 cursor-pointer flex gap-3.5"
                 @click="openItem(it)"

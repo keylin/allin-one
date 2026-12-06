@@ -173,16 +173,24 @@ url: https://example.com/macro-liquidity
                     ],
                 },
                 {
-                    "markdown": "---\ndate: 2026-11-29\ntags: [复盘]\n---\n# 周日复盘\n\n完成了阶段二核心闭环验证。",
-                    "kind": "journal",
-                    "original_path": "journal/2026-11/2026-11-29.md",
+                    "markdown": "---\ntitle: \"资产和资本的区别是什么？\"\ncreated: 2021年1月10日 星期日 23:56:05\nsource: Apple Notes\n---\n\n资产是固化的权力，资本是流动的权利。",
+                    "kind": "note",
+                    "initial_status": "processed",
+                    "original_path": "journal/2021-01/资产和资本的区别是什么？.md",
                 },
             ]
         }
         r_imp1 = client.post("/api/library/import", json=import_payload).json()
         assert r_imp1["code"] == 0 and r_imp1["data"]["created"] == 2, r_imp1
         doc_id = r_imp1["data"]["items"][0]["id"]
-        journal_id = r_imp1["data"]["items"][1]["id"]
+        apple_note_id = r_imp1["data"]["items"][1]["id"]
+
+        # 验证已裁撤的 journal kind 被明确拒绝（D39）
+        r_bad_kind = client.post(
+            "/api/library/import",
+            json={"markdown": "# test", "kind": "journal"},
+        )
+        assert r_bad_kind.status_code == 400 or r_bad_kind.json()["code"] == 400
 
         # 二次重复导入同一路径：必须幂等更新，id 不变，附件不重复膨胀
         r_imp2 = client.post("/api/library/import", json=import_payload).json()
@@ -195,15 +203,28 @@ url: https://example.com/macro-liquidity
         assert f"/api/assets/{asset_id}" in doc_detail["body"], doc_detail["body"]
         assert client.get(f"/api/assets/{asset_id}").status_code == 200
 
+        apple_detail = client.get(f"/api/content/{apple_note_id}").json()["data"]
+        assert apple_detail["state"]["status"] == "processed"
+        assert apple_detail["published_at"].startswith("2021-01-10")
+
         # 全量重建派生导出目录
         r_reb = client.post("/api/library/rebuild-exports").json()
         assert r_reb["code"] == 0 and r_reb["data"]["exported"] >= 3, r_reb
         assert len(list((temp_data_dir / "export" / "doc").rglob(f"{doc_id}.md"))) == 1
-        assert len(list((temp_data_dir / "export" / "journal").rglob(f"{journal_id}.md"))) == 1
-        print("[PASS] Suite 2: Markdown 幂等导入、内嵌图片落盘改写与派生导出重建通过")
+        assert len(list((temp_data_dir / "export" / "note").rglob(f"{apple_note_id}.md"))) == 1
+        print("[PASS] Suite 2: Markdown 幂等导入（含 Apple Notes 历史备忘）、图片落盘改写与导出重建通过")
 
-        # ── Suite 3: 穿越视图 `/api/timeline`（事件折叠 + 粗粒度过滤 + 时序日聚合） ──
+        # ── Suite 3: 简报投递 + 穿越视图 `/api/timeline`（事件折叠 + 粗粒度过滤 + 时序日聚合） ──
         today_str = get_local_today()
+        r_brief = client.post(
+            "/api/content/brief",
+            json={
+                "title": f"每日简报 — {today_str}",
+                "content": "## 重点信号\n- 北美电网交付周期跟踪\n\n## 昨日回顾\n- 消化备忘 1 条",
+                "subtype": "daily",
+            },
+        ).json()
+        assert r_brief["code"] == 0, r_brief
         with SessionLocal() as db:
             # 写入一条将被撤销的事件 + 一条粗粒度年份观影事件 -> 均不应出现在今日穿越中
             ev_retracted = append_event(db, doc_id, "opened", origin="manual")
@@ -247,6 +268,7 @@ url: https://example.com/macro-liquidity
         assert retracted_id not in ev_ids, "已 retract 的事件不应出现在穿越时间线"
         assert not any(e["precision"] == "year" for e in tl_data["events"]), "粗粒度年份事件不应混入具体某天"
         assert any(e["type"] == "judged" for e in tl_data["events"]), "今日 judged 事件应出现在穿越上半区"
+        assert any(i["kind"] == "brief" and i.get("body") for i in tl_data["items"]), "今日 brief 应带正文出现在穿越上半区"
 
         dp_by_series = {d["series"]: d for d in tl_data["data_points"]}
         assert dp_by_series["health.weight"]["value"] == 68.4
@@ -286,9 +308,9 @@ url: https://example.com/macro-liquidity
         print("[PASS] Suite 4: 统一推送接口 setup / push / push-status(RFC3339 Z) 全域通过")
 
         # ── Suite 5: 删除永久条目同步清理派生导出文件 ──
-        r_del = client.delete(f"/api/content/{journal_id}").json()
+        r_del = client.delete(f"/api/content/{apple_note_id}").json()
         assert r_del["code"] == 0
-        assert len(list((temp_data_dir / "export" / "journal").rglob(f"{journal_id}.md"))) == 0
+        assert len(list((temp_data_dir / "export" / "note").rglob(f"{apple_note_id}.md"))) == 0
         print("[PASS] Suite 5: 删除资料库条目同步移除 data/export/ 派生文件通过")
 
         print("\n=== ALL STAGE 2 VERIFICATION SUITES PASSED ===")

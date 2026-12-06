@@ -44,7 +44,6 @@ class SourceType(str, Enum):
     SYNC_EMBY = "sync.emby"
     # 本人记录与系统投递归属容器
     USER_NOTE = "user.note"
-    USER_JOURNAL = "user.journal"
     USER_FILM = "user.film"
     USER_DOC = "user.doc"
     USER_FILE = "user.file"
@@ -147,7 +146,6 @@ SOURCE_TYPES: dict[str, SourceTypeSpec] = {
 
         # ---- 纯归属容器 ----
         SourceTypeSpec(SourceType.USER_NOTE, "备忘", _U, Runner.NONE, _K.NOTE),
-        SourceTypeSpec(SourceType.USER_JOURNAL, "个人日记", _U, Runner.NONE, _K.JOURNAL),
         SourceTypeSpec(SourceType.USER_FILM, "手工影片", _U, Runner.NONE, _K.FILM, domain="film"),
         SourceTypeSpec(SourceType.USER_DOC, "文库", _U, Runner.NONE, _K.DOC),
         SourceTypeSpec(SourceType.USER_FILE, "个人文件", _U, Runner.NONE, _K.FILE),

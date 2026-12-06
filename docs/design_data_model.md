@@ -259,18 +259,17 @@ LIBRARY = Policy(pipeline=False, retention="forever", in_feed=False)
 | 影视 | `film` | LIBRARY | Emby 同步、手工、豆瓣 | 表态：观看状态、标签 | `watched`、`played`（单集为 `location`） | 海报 |
 | 图书馆 | `book` | LIBRARY | 微信读书、Apple Books、Kindle 推送 | 观测：进度、位置 | `highlight`、`note`、`finished` | 封面、epub |
 | 文库 | `doc`（新） | LIBRARY | 导入、收藏晋升、网页剪藏 | 收藏 | — | 插图、主媒体（晋升带来） |
-| 日记 | `journal`（新） | LIBRARY | 站点录入、Apple Notes 导入 | — | — | 图片 |
-| 备忘 | `note` | LIBRARY + in_feed | 站点录入、IM 同步 | `inbox → processed`、线索 | — | — |
-| brief | `brief`（新） | STREAM，不进流水线 | the-one 投递（brief 与市场扫描，子类型在 `raw_data`） | — | — | — |
+| 备忘 | `note` | LIBRARY + in_feed | 站点录入、Apple Notes 历史导入、IM 同步 | `inbox → processed`、线索 | — | 图片 |
+| brief | `brief`（新） | STREAM | the-one 投递（每日简报合并外部重要信息与前一日备忘/阅读回顾，及市场扫描；子类型在 `raw_data`，D39） | — | — | — |
 | 书签 | `bookmark` | LIBRARY | Safari、Chrome、GitHub Star 推送 | — | — | — |
 | 文件（没有介绍、真正独立的文件） | `file` | LIBRARY | 上传、手动视频下载、收藏提升出的图片 | 观测：播放进度 | `played` | 本体 |
 | AI 会话 | `session`（新） | LIBRARY | capture 管线推送摘要 | — | — | — |
 | 身体、财务、时空、环境 | `data_points` | — | 时序采集器 | — | — | — |
 | 照片 | `photo`（远期） | LIBRARY | 独立系统，只接索引 | — | — | S3 后端 |
 
-- 日记以 `published_at` 为日期键，一天可多条，不建附表。AI 会话只存摘要与主题，不存全文。
-- 备忘：录入为 `inbox`；the-one 处理后追加 `set:status=processed`（`origin=avatar:digest`）；the-one 拉未处理备忘即按 `kind=note` + 投影 `status=inbox`。brief 是 the-one 认知产物的投递副本，原件在 the-one。
-- 表中 `doc`、`journal`、`session`、`photo` 为规划领域，按 §5 在有数据时才登记。
+- 去掉独立「日记」概念（D39）：个人随手记录与 Apple Notes 历史统一归 `note`（顶栏设「备忘」入口）；每日自动回顾并入每日 `brief` 一篇由 `the-one` 生成投递，所谓"日记"只是单日「穿越」视图对当日 `brief`、备忘、行为事件与状态点的聚合呈现。AI 会话只存摘要与主题，不存全文。
+- 备忘：录入为 `inbox`；the-one 处理后追加 `set:status=processed`（`origin=avatar:*`）；the-one 拉未处理备忘即按 `kind=note` + 投影 `status=inbox`。brief 是 the-one 认知产物的投递副本，原件在 the-one。
+- 表中 `doc`、`session`、`photo` 为规划领域，按 §5 在有数据时才登记。
 - `post` 是创作者的一次发布（D33）：文章、播客单集、在线视频（含 YouTube / B 站的 RSS 条目）同属一类，区别只在资源；有 TMDb 身份的电影、剧集归 `film`。
 
 ### 收藏与晋升
@@ -423,7 +422,7 @@ sequenceDiagram
 | 1 新站底座与功能对等 | 切 `v2` 分支，独立部署至 `/opt/allin-one-v2`（`:8010` / `:8011`、独立 PG，共用既有 `rsshub` 与 `browserless`），旧站 `:8000` 全程不动。落地 §4 首批八张表与 §5 注册表、`captures`（先接 Emby）、`assets`、`data_points`、Blob 接口、事件投影、共享层（通用接口、检索服务）、分层清理及现有页面改接（删 `/media`） | `:8010` 空库启动，配测试采集源 + 只读 Emby 同步，浏览、标记、媒体读取与后台任务连续跑稳 |
 | 2 核心增量能力补齐 | 在 `:8010` 上完成备忘快速录入、线索、`judged` 回流（`ALLIN_API_BASE` 联调 `intel-query`）、"穿越"视图（`/timeline`）、通用导入接口 `POST /api/library/import` 与派生导出 `data/export/`（Fountain 桌面端改造按用户决定暂缓至阶段 4/5 割接时同步执行，服务端推送接口先行就绪） | 新站完整形态在 `:8010` 可交互体验；备忘/线索联调跑通；任意一天的条目、事件、数据点在穿越视图完整可见 |
 | 3 迁移测试演练 | 编写迁移脚本（按 §4.2 逐列映射、`article`/`audio` 合为 `post`、资源与海报收编、被收藏图片提升为 `file`、收藏 `post` 晋升为 `doc`）与 `scripts/verify/rebuild/` 对账脚本；用旧站只读快照灌入 `:8010` 测试库（含 the-one `archive/` 与旧 `journal/` 试导入），只测不切 | 迁移幂等无报错；`verify/rebuild/` 对账全绿；真实数据规模下检索速度达标（§8.6）并稳定试运行 |
-| 4 终态完整迁移与正式替换 | 确认密钥离机保存 → 停旧站容器冻结最终数据并手动备份 → 重置 `v2` 库，对旧站最终快照执行**正式完整数据迁移**并跑通对账报告 → `v2` 切 `:8000` / `:8001` 接管生产、合入 `main`、同步切换 the-one `intel-query` / skill 与 Fountain → 正式导入 `archive/`（1,192 篇 → `doc`）与 `journal/` 2015–2025（约 1,150 篇 → `journal`）及附件，核对备份后 the-one 再删原文件 → 旧 `/opt/allin-one` 停机保留 1～2 周兜底 | 正式迁移对账全绿；全链路生产功能正常 |
+| 4 终态完整迁移与正式替换 | 确认密钥离机保存 → 停旧站容器冻结最终数据并手动备份 → 重置 `v2` 库，对旧站最终快照执行**正式完整数据迁移**并跑通对账报告 → `v2` 切 `:8000` / `:8001` 接管生产、合入 `main`、同步切换 the-one `intel-query` / skill 与 Fountain → 正式导入 `archive/`（1,192 篇 → `doc`）与 `journal/` 2015–2025 Apple Notes（1,093 篇 → `note`，D39）及附件，核对备份后 the-one 再删原文件 → 旧 `/opt/allin-one` 停机保留 1～2 周兜底 | 正式迁移对账全绿；全链路生产功能正常 |
 | 5 同步源逐个接 | 图书重新同步（微信读书重新授权、Apple Books 脚本重跑；旧快照放弃，D26）、B 站三路同步、豆瓣、Kindle、IM 备忘、Apple Health 导出，每源一步 | 原件落地、事件正确派生；接 Kindle 或豆瓣时同时实施 `item_identifiers`（§4.3） |
 
 **迁移核对细则**（详见 the-one `_spec/决策记录.md` D31、D37）：动态采样快照原表基数做条数对账（影视状态、标签、观看记录、已读、打开、重复、收藏 `post` 及晋升、被收藏图片 → `file`、海报 → `role=poster`）；每部影片投影与迁移前逐条一致；旧 id 全部保留、the-one 全部 `content:<id>` 可解析；资源 sha256 重算一致。阶段 3 测试演练与阶段 4 正式切换均以 `scripts/verify/rebuild/` 全绿报告为准。

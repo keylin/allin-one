@@ -1,26 +1,24 @@
 <script setup>
-// 记录类条目（备忘 / 日记 / 文库）的新建与编辑弹层
+// 记录类条目（备忘 / 文库）的新建与编辑弹层
 import { ref, watch, computed } from 'vue'
-import { createJournal, createMemo, updateContentRecord } from '@/api/content'
+import { createMemo, updateContentRecord } from '@/api/content'
 import { importLibraryMarkdown } from '@/api/library'
 import { useToast } from '@/composables/useToast'
-import { localDateStr } from '@/utils/markdown'
 
 const props = defineProps({
   visible: Boolean,
-  kind: { type: String, default: 'journal' }, // journal | note | doc
-  record: { type: Object, default: null },     // 传入则为编辑
+  kind: { type: String, default: 'note' }, // note | doc
+  record: { type: Object, default: null },  // 传入则为编辑
 })
 const emit = defineEmits(['close', 'saved'])
 const toast = useToast()
 
 const title = ref('')
 const body = ref('')
-const date = ref(localDateStr())
 const tagsInput = ref('')
 const saving = ref(false)
 
-const kindLabel = computed(() => ({ journal: '日记', note: '备忘', doc: '文库文章' }[props.kind] || '记录'))
+const kindLabel = computed(() => ({ note: '备忘', doc: '文库文章' }[props.kind] || '记录'))
 const isEdit = computed(() => !!props.record?.id)
 
 watch(() => props.visible, (v) => {
@@ -28,7 +26,6 @@ watch(() => props.visible, (v) => {
   const r = props.record
   title.value = r?.title || ''
   body.value = r?.body ?? ''
-  date.value = r?.published_at ? localDateStr(new Date(r.published_at.endsWith('Z') ? r.published_at : r.published_at + 'Z')) : localDateStr()
   tagsInput.value = (r?.state?.tags || r?.tags || []).join(', ')
 })
 
@@ -43,10 +40,7 @@ async function save() {
     let res
     if (isEdit.value) {
       const payload = { title: title.value, body: body.value, tags: parseTags() }
-      if (props.kind === 'journal') payload.published_at = date.value
       res = await updateContentRecord(props.record.id, payload)
-    } else if (props.kind === 'journal') {
-      res = await createJournal({ title: title.value || null, content: body.value, date: date.value, tags: parseTags() })
     } else if (props.kind === 'doc') {
       res = await importLibraryMarkdown({ markdown: body.value, kind: 'doc', title: title.value || null, tags: parseTags() })
     } else {
@@ -83,7 +77,6 @@ function onKeydown(e) {
         <div class="px-5 py-4 space-y-3 overflow-y-auto">
           <div class="flex gap-3">
             <input v-model="title" placeholder="标题（可空，默认取首行）" class="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-200" />
-            <input v-if="kind === 'journal'" v-model="date" type="date" class="rounded-lg border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-200" />
           </div>
           <textarea v-model="body" rows="14" placeholder="正文…" class="w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 text-sm text-slate-700 leading-relaxed font-mono focus:outline-none focus:ring-2 focus:ring-indigo-200" />
           <input v-model="tagsInput" placeholder="标签（逗号或空格分隔）" class="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-200" />

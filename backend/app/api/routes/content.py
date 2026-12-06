@@ -250,13 +250,6 @@ class MemoCreateRequest(BaseModel):
     is_lead: bool = False
 
 
-class JournalCreateRequest(BaseModel):
-    content: str
-    title: str | None = None
-    date: str | None = None  # YYYY-MM-DD 或 ISO 字符串 -> published_at
-    tags: list[str] | None = None
-
-
 class BriefCreateRequest(BaseModel):
     title: str
     content: str
@@ -1082,8 +1075,8 @@ def list_content(
         data["user_note"] = st.note if st else None
         data["promoted_doc_id"] = promoted_map.get(item.id)
         data["latest_judgment"] = judgments_map.get(item.id)
-        if item.kind in (ContentKind.NOTE.value, ContentKind.JOURNAL.value):
-            data["body"] = item.body  # 记录类条目列表页直接展示全文（短文本）
+        if item.kind in (ContentKind.NOTE.value, ContentKind.BRIEF.value):
+            data["body"] = item.body  # 备忘与简报允许在列表/时间流直接渲染全文
         data.update(_extract_summary_fields(item))
         if st and st.tags:
             merged_tags = list(dict.fromkeys([*(data.get("tags") or []), *st.tags]))
@@ -1997,70 +1990,6 @@ def create_memo(body: MemoCreateRequest, db: Session = Depends(get_db)):
     }
 
 
-@router.post("/journal")
-def create_journal(body: JournalCreateRequest, db: Session = Depends(get_db)):
-    """站点日记录入 —— 以 `published_at` 为日期键，落为 `kind=journal`（DM §6）"""
-    from app.services.library_export import export_library_item
-
-    text_body = (body.content or "").strip()
-    if not text_body:
-        return error_response(400, "日记正文不能为空")
-
-    now = utcnow()
-    pub_dt = _parse_iso_naive(body.date) if body.date else now
-    if pub_dt is None and body.date:
-        try:
-            pub_dt = datetime.strptime(body.date.strip()[:10], "%Y-%m-%d")
-        except ValueError:
-            pub_dt = now
-    pub_dt = pub_dt or now
-
-    title = (body.title or "").strip()
-    if not title:
-        first_line = re.sub(r"^#+\s*", "", text_body.splitlines()[0].strip())
-        title = first_line[:80] if len(first_line) <= 40 else pub_dt.strftime("%Y-%m-%d 日记")
-
-    source = _get_or_create_user_source(db, SourceType.USER_JOURNAL.value, "个人日记")
-    ext_id = f"journal:{hashlib.sha256(f'{pub_dt.isoformat()}:{title}:{now.isoformat()}'.encode('utf-8')).hexdigest()[:24]}"
-
-    item = ContentItem(
-        id=uuid.uuid4().hex,
-        kind=ContentKind.JOURNAL.value,
-        source_id=source.id,
-        title=title,
-        external_id=ext_id,
-        body=text_body,
-        raw_data={"date": pub_dt.strftime("%Y-%m-%d"), "submitted_at": now.isoformat()},
-        published_at=pub_dt,
-        collected_at=now,
-        pipeline_status=PipelineItemStatus.READY.value,
-    )
-    db.add(item)
-    db.flush()
-
-    if body.tags:
-        clean_tags = [t.strip() for t in body.tags if t and t.strip()]
-        if clean_tags:
-            set_attitude(db, item, "tags", clean_tags, origin="manual")
-
-    db.commit()
-    export_library_item(db, item)
-    st = db.get(ItemState, item.id)
-    return {
-        "code": 0,
-        "data": {
-            "id": item.id,
-            "content_id": item.id,
-            "kind": item.kind,
-            "title": item.title,
-            "body": item.body,
-            "tags": list(st.tags or []) if st else [],
-            "published_at": item.published_at.isoformat() if item.published_at else None,
-        },
-        "message": "日记已保存",
-    }
-
-
 @router.post("/brief")
 def deliver_brief(body: BriefCreateRequest, db: Session = Depends(get_db)):
     """the-one 认知产物（brief / 市场扫描）幂等投递接口 —— 落为 `kind=brief`（D17）"""
@@ -2603,7 +2532,6 @@ def update_content_record(
 
     editable_kinds = {
         ContentKind.NOTE.value,
-        ContentKind.JOURNAL.value,
         ContentKind.DOC.value,
         ContentKind.BOOKMARK.value,
     }

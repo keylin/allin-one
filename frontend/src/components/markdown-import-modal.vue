@@ -7,7 +7,7 @@ import { fileToBase64, fileToText } from '@/utils/markdown'
 
 const props = defineProps({
   visible: Boolean,
-  kind: { type: String, default: 'doc' }, // doc | journal | note
+  kind: { type: String, default: 'doc' }, // doc | note
 })
 const emit = defineEmits(['close', 'imported'])
 const toast = useToast()
@@ -20,7 +20,7 @@ const assetFiles = ref([])
 const importing = ref(false)
 const result = ref(null)
 
-const kindLabel = computed(() => ({ doc: '文库', journal: '日记', note: '备忘' }[props.kind] || props.kind))
+const kindLabel = computed(() => ({ doc: '文库', note: '备忘' }[props.kind] || props.kind))
 
 function onPick(e) {
   const files = Array.from(e.target.files || [])

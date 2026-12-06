@@ -93,6 +93,8 @@ def _item_brief(item: ContentItem, source_names: dict[str, str], covers: dict[st
         "source_name": source_names.get(item.source_id or ""),
         "cover_url": cover,
         "excerpt": body[:240] if body else None,
+        "body": body if item.kind in (ContentKind.BRIEF.value, ContentKind.NOTE.value) else None,
+        "subtype": raw.get("subtype") if item.kind == ContentKind.BRIEF.value else None,
         "published_at": item.published_at.isoformat() if item.published_at else None,
         "collected_at": item.collected_at.isoformat() if item.collected_at else None,
     }

@@ -1,7 +1,7 @@
 """通用永久资料库导入与派生导出重建 API（DM §7, §9.2, goal/40-流程 §1.7 & §2.3）
 
 提供:
-  - `POST /api/library/import`: Markdown + YAML frontmatter 通用幂等导入（支持 `doc` / `journal` / `note` / `bookmark` 及内嵌附件 base64 落盘与路径改写）
+  - `POST /api/library/import`: Markdown + YAML frontmatter 通用幂等导入（支持 `doc` / `note` / `bookmark` 及内嵌附件 base64 落盘与路径改写）
   - `POST /api/library/rebuild-exports`: 从数据库全量重建 `data/export/<kind>/<yyyy>/<id>.md`
 """
 
@@ -38,8 +38,7 @@ _FRONTMATTER_RE = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*(?:\r?\n|$)", re.DOT
 
 _KIND_TO_USER_SOURCE: dict[str, tuple[str, str]] = {
     ContentKind.DOC.value: (SourceType.USER_DOC.value, "文库"),
-    ContentKind.JOURNAL.value: (SourceType.USER_JOURNAL.value, "个人日记"),
-    ContentKind.NOTE.value: (SourceType.USER_NOTE.value, "随手备忘"),
+    ContentKind.NOTE.value: (SourceType.USER_NOTE.value, "备忘"),
     ContentKind.FILE.value: (SourceType.USER_FILE.value, "个人文件"),
 }
 
@@ -62,6 +61,7 @@ class LibraryImportItem(BaseModel):
     original_path: str | None = None
     external_id: str | None = None
     tags: list[str] | None = None
+    initial_status: str | None = None  # 备忘历史导入（如 Apple Notes）可显式传 processed
     assets: list[ImportAssetPayload] = Field(default_factory=list)
 
 
@@ -77,6 +77,7 @@ class LibraryImportRequest(BaseModel):
     original_path: str | None = None
     external_id: str | None = None
     tags: list[str] | None = None
+    initial_status: str | None = None
     assets: list[ImportAssetPayload] = Field(default_factory=list)
 
 
@@ -143,6 +144,20 @@ def _parse_flexible_datetime(val: Any) -> datetime | None:
             return datetime.strptime(s[:19], fmt)
         except ValueError:
             continue
+    # 兼容 Apple Notes 导出格式：2021年1月10日 星期日 23:56:05
+    m_cn = re.search(
+        r"(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s*星期\S+)?(?:\s*(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?",
+        s,
+    )
+    if m_cn:
+        y, mo, d = int(m_cn.group(1)), int(m_cn.group(2)), int(m_cn.group(3))
+        hh = int(m_cn.group(4) or 0)
+        mm = int(m_cn.group(5) or 0)
+        ss = int(m_cn.group(6) or 0)
+        try:
+            return datetime(y, mo, d, hh, mm, ss)
+        except ValueError:
+            pass
     return None
 
 
@@ -180,6 +195,7 @@ def import_library_markdown(body: LibraryImportRequest, db: Session = Depends(ge
                 original_path=body.original_path,
                 external_id=body.external_id,
                 tags=body.tags,
+                initial_status=body.initial_status,
                 assets=body.assets,
             )
         )
@@ -232,14 +248,14 @@ def import_library_markdown(body: LibraryImportRequest, db: Session = Depends(ge
         author = (entry.author or str(fm.get("author") or "")).strip() or None
         url = (entry.url or str(fm.get("url") or fm.get("source_url") or fm.get("link") or "")).strip() or None
 
-        # 幂等键：优先显式 external_id，其次 original_path，最后按 kind + 规范化标题（日记拼日期）计算 sha256
+        # 幂等键：优先显式 external_id，其次 original_path，最后按 kind + 日期(备忘) + 规范化标题计算 sha256
         norm_title = re.sub(r"\s+", " ", title.strip().lower())
         dedup_seed = (
             entry.original_path.strip()
             if entry.original_path and entry.original_path.strip()
             else (
                 f"{target_kind}:{pub_dt.strftime('%Y-%m-%d')}:{norm_title}"
-                if target_kind == ContentKind.JOURNAL.value
+                if target_kind == ContentKind.NOTE.value
                 else f"{target_kind}:{norm_title}"
             )
         )
@@ -339,8 +355,9 @@ def import_library_markdown(body: LibraryImportRequest, db: Session = Depends(ge
 
         if target_kind == ContentKind.NOTE.value:
             st = db.get(ItemState, item.id)
-            if not st or not st.status:
-                set_attitude(db, item, "status", "inbox", origin="manual")
+            desired_status = (entry.initial_status or str(fm.get("status") or "")).strip() or "inbox"
+            if desired_status in ("inbox", "processed") and (not st or not st.status or entry.initial_status):
+                set_attitude(db, item, "status", desired_status, origin="manual")
 
         db.flush()
         export_library_item(db, item)

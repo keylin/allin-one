@@ -8,7 +8,6 @@ const routes = [
   { path: '/favorites', component: () => import('@/views/FavoritesView.vue') },
   { path: '/timeline', component: () => import('@/views/TimelineView.vue') },
   { path: '/library', component: () => import('@/views/LibraryView.vue') },
-  { path: '/journals', component: () => import('@/views/JournalsView.vue') },
   { path: '/memos', component: () => import('@/views/MemosView.vue') },
   { path: '/sources', component: () => import('@/views/SourcesView.vue') },
   { path: '/content', component: () => import('@/views/ContentView.vue') },

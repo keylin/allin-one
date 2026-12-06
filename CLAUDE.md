@@ -13,7 +13,7 @@
 | 后续处理 | 入库即 READY；手动收藏触发 `post -> doc` 异步晋升落地 | 入库即 READY；元数据补全各领域自理 |
 | 清理 | 按保留期自动清理，收藏 / 有笔记 / 被引用条目受保护 | **永不自动清理** |
 
-- **内容的领域身份与策略只看 `backend/app/models/kinds.py`（`content_items.kind`）**：9 个已登记领域（`post` / `doc` / `journal` / `film` / `book` / `note` / `brief` / `bookmark` / `file`）共享一张 `content_items` 表，各自的保留期、状态词表、事件词表、检索字段与收藏晋升规则（`post -> doc`）全部声明在 `kinds.py` 注册表。禁止从 `source_type`、媒体 MIME 或 `raw_data` 的键去反推领域身份。
+- **内容的领域身份与策略只看 `backend/app/models/kinds.py`（`content_items.kind`）**：8 个已登记领域（`post` / `doc` / `film` / `book` / `note` / `brief` / `bookmark` / `file`）共享一张 `content_items` 表，各自的保留期、状态词表、事件词表、检索字段与收藏晋升规则（`post -> doc`）全部声明在 `kinds.py` 注册表。禁止从 `source_type`、媒体 MIME 或 `raw_data` 的键去反推领域身份。
 - **事件为真相，状态为投影**：一切用户表态与互动事实只追加写入 `item_events`（修改与撤销走 `amend` / `retract`，绝不原地 UPDATE/DELETE），`item_states` 的表态字段由 `services/item_events.py` 按优先级（`manual`/`avatar:*` > `sync:*`）确定性投影生成；观测字段（`progress` / `extra.position`）直接写 `item_states`。
 - **双后端去重存储与从属资源（`captures` + `assets`）**：关于我的原始载荷写 `captures`（本体存 `data/blobs/<sha256>`）；条目从属资源写 `assets`（`referenced -> landed`），`< 5MB` 内联存 PostgreSQL `assets.data`（`bytea`, `STORAGE EXTERNAL`），`>= 5MB` 存 `data/blobs/<sha256>`，统一经 `/api/assets/{asset_id}`（支持 ETag 与 HTTP Range）读取，不再有独立 `media_items` 表或 `/media` 页面。
 - **通用接口与分层清理**：REST 统一收敛到 `/api/content`（列表 / 分面 `/facets` / 事件 `/events` / 检索 `/search` / 标记 `/{id}/mark`）与 `/api/sync/push`；MCP 统一为 `list_items` / `get_item` / `search_items` / `mark_items` / `get_series`。流过期条目在 `services/content_retention.py` 中分层处理：无事件直接删除，有事件压缩为轻量壳（保留标题与事件时间线，回收正文与文件）。

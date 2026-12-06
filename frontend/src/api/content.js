@@ -171,14 +171,10 @@ export function chatWithContent(contentId, messages, onChunk, onDone, onError) {
   return controller
 }
 
-// ─── 阶段二：备忘 / 日记 / 线索 / 研判回流 ────────────────────────────────
+// ─── 阶段二：备忘 / 线索 / 研判回流 ────────────────────────────────
 
 export function createMemo(data) {
   return api.post('/content/memo', data)
-}
-
-export function createJournal(data) {
-  return api.post('/content/journal', data)
 }
 
 export function updateContentRecord(id, data) {
