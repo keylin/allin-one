@@ -406,12 +406,7 @@ defineExpose({ content })
         </div>
 
         <!-- Processed Content -->
-        <div v-if="renderedContent" class="relative">
-          <div v-if="tr.hasToggle" class="flex justify-end mb-2">
-            <TranslateToggle :tr="tr" />
-          </div>
-          <div ref="bodyRef" class="prose prose-sm max-w-none markdown-content text-slate-700" :class="{ 'zh-tr-hidden': !tr.showTranslation }" v-html="renderedContent"></div>
-        </div>
+        <div v-if="renderedContent" ref="bodyRef" class="prose prose-sm max-w-none markdown-content text-slate-700" :class="{ 'zh-tr-hidden': !tr.showTranslation }" v-html="renderedContent"></div>
       </div>
 
       <!-- Tab Content: Processed Data -->
@@ -442,6 +437,7 @@ defineExpose({ content })
         >
           {{ content.is_favorited ? '取消收藏' : '收藏' }}
         </button>
+        <TranslateToggle :tr="tr" />
       </div>
     </div>
   </template>

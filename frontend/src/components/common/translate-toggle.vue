@@ -47,10 +47,10 @@ const tooltip = computed(() => {
     v-if="visible"
     type="button"
     translate="no"
-    class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border transition-all shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
+    class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-all disabled:opacity-60 disabled:cursor-not-allowed"
     :class="active
       ? 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
-      : 'bg-white text-slate-500 border-slate-200 hover:text-slate-700 hover:border-slate-300'"
+      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:border-slate-300'"
     :disabled="tr.status === 'unavailable' || tr.status === 'downloading'"
     :title="tooltip"
     @click="onClick"

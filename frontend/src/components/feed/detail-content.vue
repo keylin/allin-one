@@ -448,6 +448,9 @@ defineExpose({ resetViewMode })
         </svg>
         {{ item.is_favorited ? '已收藏' : '收藏' }}
       </button>
+
+      <!-- 阅读辅助翻译按钮（D41） -->
+      <TranslateToggle :tr="tr" />
     </div>
   </div>
 
@@ -574,20 +577,7 @@ defineExpose({ resetViewMode })
 
     <!-- 正文内容（智能选择最佳版本） -->
     <div v-if="displayedBodyHtml" class="relative" :class="isMobileOverlay ? 'px-4 py-2' : 'bg-white rounded-xl p-6 shadow-sm border border-slate-100'">
-      <div v-if="!isMobileOverlay" class="absolute top-4 right-4 z-10 flex items-center gap-2">
-        <TranslateToggle :tr="tr" />
-        <button
-          v-if="hasBothVersions"
-          class="inline-flex items-center gap-1.5 px-2.5 md:px-3 py-1 text-xs font-medium rounded-lg border border-slate-200 text-slate-500 hover:text-slate-700 hover:border-slate-300 bg-white transition-all shadow-sm"
-          @click="toggleContentView"
-        >
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 21L3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" />
-          </svg>
-          {{ currentViewLabel === '处理版' ? '查看原文' : '查看处理版' }}
-        </button>
-      </div>
-      <div ref="bodyRef" class="prose prose-sm max-w-none markdown-content text-slate-700 mt-2" :class="{ 'zh-tr-hidden': !tr.showTranslation, 'pt-6': !isMobileOverlay && (hasBothVersions || tr.hasToggle) }" v-html="displayedBodyHtml" @dblclick="handleContentDblClick"></div>
+      <div ref="bodyRef" class="prose prose-sm max-w-none markdown-content text-slate-700" :class="{ 'zh-tr-hidden': !tr.showTranslation }" v-html="displayedBodyHtml" @dblclick="handleContentDblClick"></div>
     </div>
 
     <!-- 弹性间距：内容短时将按钮推到下半屏 -->

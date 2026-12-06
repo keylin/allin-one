@@ -517,10 +517,8 @@ function formatTime(t) {
 
             <!-- 正文内容（智能选择最佳版本） -->
             <div v-if="displayedBodyHtml" class="bg-slate-50 rounded-xl p-4 md:p-6 relative">
-              <div class="absolute top-4 right-4 z-10 flex items-center gap-2">
-                <TranslateToggle :tr="tr" />
+              <div v-if="hasBothVersions" class="absolute top-4 right-4 z-10">
                 <button
-                  v-if="hasBothVersions"
                   class="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-lg border border-slate-200 text-slate-500 hover:text-slate-700 hover:border-slate-300 bg-white transition-all shadow-sm"
                   @click="toggleContentView"
                 >
@@ -530,7 +528,7 @@ function formatTime(t) {
                   {{ currentViewLabel === '处理版' ? '查看原文' : '查看处理版' }}
                 </button>
               </div>
-              <div ref="bodyRef" class="prose prose-sm max-w-none markdown-content text-slate-700 mt-2" :class="{ 'zh-tr-hidden': !tr.showTranslation, 'pt-6': hasBothVersions || tr.hasToggle }" v-html="displayedBodyHtml" @dblclick="handleContentDblClick"></div>
+              <div ref="bodyRef" class="prose prose-sm max-w-none markdown-content text-slate-700" :class="{ 'zh-tr-hidden': !tr.showTranslation, 'pt-6': hasBothVersions }" v-html="displayedBodyHtml" @dblclick="handleContentDblClick"></div>
             </div>
 
             <!-- 图片浏览器 Lightbox -->
@@ -608,6 +606,7 @@ function formatTime(t) {
             >
               {{ content.is_favorited ? '取消收藏' : '收藏' }}
             </button>
+            <TranslateToggle v-if="content" :tr="tr" />
           </div>
 
           <!-- 位置指示器 + 导航 -->
