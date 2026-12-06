@@ -229,11 +229,6 @@ class VideoDownloadCreateRequest(BaseModel):
     source_id: str | None = None
 
 
-class EnrichApplyRequest(BaseModel):
-    content: str
-    method: str
-
-
 class ChatHistoryUpdate(BaseModel):
     messages: list[dict]
 
@@ -2931,34 +2926,6 @@ def apply_book_metadata_endpoint(content_id: str, body: BookMetaUpdateRequest, d
     content.updated_at = utcnow()
     db.commit()
     return {"code": 0, "data": {"content_id": content_id}, "message": "ok"}
-
-
-@router.post("/{content_id}/enrich")
-async def enrich_content_compare(content_id: str, db: Session = Depends(get_db)):
-    from app.services.enrichment import enrich_compare
-
-    item = db.get(ContentItem, content_id)
-    if not item:
-        return error_response(404, "Content not found")
-    if not item.url:
-        return error_response(400, "该内容没有 URL，无法富化")
-    try:
-        results = await enrich_compare(item.url)
-        return {"code": 0, "data": {"url": item.url, "results": results}, "message": "ok"}
-    except Exception as e:
-        logger.exception(f"Enrich compare failed for content {content_id}")
-        return error_response(500, f"富化对比失败: {str(e)}")
-
-
-@router.post("/{content_id}/enrich/apply")
-def apply_enrichment(content_id: str, body: EnrichApplyRequest, db: Session = Depends(get_db)):
-    item = db.get(ContentItem, content_id)
-    if not item:
-        return error_response(404, "Content not found")
-    item.body = body.content
-    item.updated_at = utcnow()
-    db.commit()
-    return {"code": 0, "data": {"method": body.method}, "message": "已应用富化结果"}
 
 
 @router.get("/{content_id}/chat/history")

@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { listContent, getContent, toggleFavorite, toggleLead, listSourceOptions, enrichContent, applyEnrichment, getContentStats, markAllRead, incrementView } from '@/api/content'
+import { listContent, getContent, toggleFavorite, toggleLead, listSourceOptions, getContentStats, markAllRead, incrementView } from '@/api/content'
 import { useContentFilterStore } from '@/stores/contentFilter'
 import { useToast } from '@/composables/useToast'
 import { usePullToRefresh } from '@/composables/usePullToRefresh'
@@ -116,12 +116,6 @@ let detailRequestId = 0
 
 // --- Toast ---
 const { success: toastSuccess, error: toastError } = useToast()
-
-// --- Enrich state ---
-const enriching = ref(false)
-const enrichResults = ref(null)
-const showEnrichModal = ref(false)
-const applyingEnrich = ref(null)
 
 // --- Detail content ref ---
 const detailContentRef = ref(null)
@@ -489,54 +483,6 @@ async function handleDetailLead() {
   await handleLead(selectedId.value)
 }
 
-// --- Enrich methods ---
-async function handleEnrich() {
-  if (!selectedId.value || enriching.value || !detailContent.value?.url) return
-  showEnrichModal.value = true
-  enriching.value = true
-  enrichResults.value = null
-  try {
-    const res = await enrichContent(selectedId.value)
-    if (res.code === 0) {
-      enrichResults.value = res.data.results
-    } else {
-      toastError(res.message || '富化对比失败')
-      showEnrichModal.value = false
-    }
-  } catch (e) {
-    toastError('富化对比请求失败')
-    showEnrichModal.value = false
-  } finally {
-    enriching.value = false
-  }
-}
-
-async function handleApplyEnrich(result) {
-  if (!selectedId.value || !result.content) return
-  applyingEnrich.value = result.level
-  try {
-    const res = await applyEnrichment(selectedId.value, result.content, result.label)
-    if (res.code === 0) {
-      toastSuccess('已应用富化结果')
-      showEnrichModal.value = false
-      enrichResults.value = null
-      await loadDetail(selectedId.value)
-    } else {
-      toastError(res.message || '应用失败')
-    }
-  } catch {
-    toastError('应用富化结果失败')
-  } finally {
-    applyingEnrich.value = null
-  }
-}
-
-function closeEnrichModal() {
-  showEnrichModal.value = false
-  enrichResults.value = null
-  enriching.value = false
-}
-
 // --- Mark all read ---
 const markingAllRead = ref(false)
 
@@ -603,10 +549,9 @@ function handleKeydown(e) {
     return
   }
 
-  // Escape — close help / enrich modal
+  // Escape — close help modal
   if (e.key === 'Escape') {
     if (showShortcutHelp.value) { showShortcutHelp.value = false; return }
-    if (showEnrichModal.value) { closeEnrichModal(); return }
     return
   }
 
@@ -1254,15 +1199,8 @@ onUnmounted(() => {
             <DetailContent
               ref="detailContentRef"
               :item="detailContent"
-              :enriching="enriching"
-              :enrich-results="enrichResults"
-              :show-enrich-modal="showEnrichModal"
-              :applying-enrich="applyingEnrich"
               @favorite="handleDetailFavorite"
               @lead="handleDetailLead"
-              @enrich="handleEnrich"
-              @apply-enrich="handleApplyEnrich"
-              @close-enrich="closeEnrichModal"
             >
               <!-- Chat messages (slotted into detail content) -->
               <ChatPanel
@@ -1344,16 +1282,9 @@ onUnmounted(() => {
                 ref="mobileDetailContentRef"
                 :item="detailContent"
                 :is-mobile-overlay="true"
-                :enriching="enriching"
-                :enrich-results="enrichResults"
-                :show-enrich-modal="showEnrichModal"
-                :applying-enrich="applyingEnrich"
                 @back="closeMobileDetail"
                 @favorite="handleDetailFavorite"
                 @lead="handleDetailLead"
-                @enrich="handleEnrich"
-                @apply-enrich="handleApplyEnrich"
-                @close-enrich="closeEnrichModal"
               >
                 <!-- Chat messages (slotted into detail content) -->
                 <ChatPanel

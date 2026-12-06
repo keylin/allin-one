@@ -36,7 +36,7 @@ services/
 ├── content_retention.py # 流条目分层清理（无事件物理删除 vs 有事件压缩为轻量壳）
 ├── chat_service.py      # 内容 AI 对话服务（落库于 item_states.extra.chat_history）
 ├── dedup.py             # SimHash 去重（重复关联写 item_links rel='duplicate_of'）
-├── enrichment.py        # 三级全文抓取服务 (L1 HTTP -> L2 Crawl4AI -> L3 Browserless)
+├── enrichment.py        # 网页正文提取与反爬识别辅助（供收藏晋升 promotion.py 复用）
 ├── film_library.py      # 影视资料库：影片 upsert / 用户标记 / TMDb 客户端 / 序列化（路由、Fetcher、MCP 共用）
 ├── book_metadata.py     # 书籍元数据服务
 ├── media_detection.py   # 媒体检测
