@@ -112,7 +112,7 @@ function formatDuration(seconds) {
 const tabCounts = ref({ video: null, audio: null, image: null, doc: null, article: null })
 
 async function fetchTabCounts() {
-  const base = { page: 1, page_size: 1, is_favorited: true }
+  const base = { kind: 'post,doc,note,brief,bookmark,file', page: 1, page_size: 1, is_favorited: true }
   if (searchQuery.value.trim()) base.q = searchQuery.value.trim()
   if (filterSourceId.value) base.source_id = filterSourceId.value
   Object.assign(base, getDateRange())
@@ -217,6 +217,7 @@ async function fetchItems(reset = false) {
 
   try {
     const params = {
+      kind: 'post,doc,note,brief,bookmark,file',
       page: page.value,
       page_size: pageSize,
       is_favorited: true,

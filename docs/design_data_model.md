@@ -259,7 +259,7 @@ LIBRARY = Policy(pipeline=False, retention="forever", in_feed=False)
 | 影视 | `film` | LIBRARY | Emby 同步、手工、豆瓣 | 表态：观看状态、标签 | `watched`、`played`（单集为 `location`） | 海报 |
 | 图书馆 | `book` | LIBRARY | 微信读书、Apple Books、Kindle 推送 | 观测：进度、位置 | `highlight`、`note`、`finished` | 封面、epub |
 | 文档库 | `doc`（新） | LIBRARY | 导入、收藏晋升、网页剪藏 | 收藏 | — | 插图、主媒体（晋升带来） |
-| 备忘 | `note` | LIBRARY + in_feed | 站点录入、Apple Notes 历史导入、IM 同步 | `inbox → processed`、线索 | — | 图片 |
+| 备忘 | `note` | LIBRARY | 站点录入、Apple Notes 历史导入、IM 同步 | `inbox → processed`、线索 | — | 图片 |
 | brief | `brief`（新） | STREAM | the-one 投递（每日简报合并外部重要信息与前一日备忘/阅读回顾，及市场扫描；子类型在 `raw_data`，D39） | — | — | — |
 | 书签 | `bookmark` | LIBRARY | Safari、Chrome、GitHub Star 推送 | — | — | — |
 | 文件（没有介绍、真正独立的文件） | `file` | LIBRARY | 上传、手动视频下载、收藏提升出的图片 | 观测：播放进度 | `played` | 本体 |
@@ -267,7 +267,7 @@ LIBRARY = Policy(pipeline=False, retention="forever", in_feed=False)
 | 身体、财务、时空、环境 | `data_points` | — | 时序采集器 | — | — | — |
 | 照片 | `photo`（远期） | LIBRARY | 独立系统，只接索引 | — | — | S3 后端 |
 
-- 去掉独立「日记」概念（D39）：个人随手记录与 Apple Notes 历史统一归 `note`（顶栏设「备忘」入口）；每日自动回顾并入每日 `brief` 一篇由 `the-one` 生成投递，所谓"日记"只是单日「穿越」视图对当日 `brief`、备忘、行为事件与状态点的聚合呈现。AI 会话只存摘要与主题，不存全文。
+- 去掉独立「日记」概念（D39）：个人备忘与 Apple Notes 历史统一归 `note`（顶栏设「备忘」入口，`in_feed=False` 不混入外部资讯流）；每日自动回顾并入每日 `brief` 一篇由 `the-one` 生成投递，所谓"日记"只是单日「穿越」视图对当日 `brief`、备忘、行为事件与状态点的聚合呈现。AI 会话只存摘要与主题，不存全文。
 - 备忘：录入为 `inbox`；the-one 处理后追加 `set:status=processed`（`origin=avatar:*`）；the-one 拉未处理备忘即按 `kind=note` + 投影 `status=inbox`。brief 是 the-one 认知产物的投递副本，原件在 the-one。
 - 表中 `doc`、`session`、`photo` 为规划领域，按 §5 在有数据时才登记。
 - `post` 是创作者的一次发布（D33）：文章、播客单集、在线视频（含 YouTube / B 站的 RSS 条目）同属一类，区别只在资源；有 TMDb 身份的电影、剧集归 `film`。

@@ -138,7 +138,6 @@ KINDS: dict[str, KindSpec] = {
             ContentKind.NOTE,
             LIBRARY,
             label="备忘",
-            in_feed=True,
             state_vocab=NOTE_STATUSES,
             record_types=("judged",),
             search_fields=("title", "body"),
@@ -204,6 +203,16 @@ def get_kind_spec(kind: str | None) -> KindSpec | None:
 
 def in_feed_kinds() -> tuple[str, ...]:
     return tuple(k for k, s in KINDS.items() if s.in_feed)
+
+
+def readable_kinds() -> tuple[str, ...]:
+    """具备已读/未读语义（state_vocab 含 'read'）的领域"""
+    return tuple(k for k, s in KINDS.items() if "read" in s.state_vocab)
+
+
+def is_readable_kind(kind: str | None) -> bool:
+    spec = get_kind_spec(kind)
+    return bool(spec and "read" in spec.state_vocab)
 
 
 def period_retention_kinds() -> tuple[str, ...]:

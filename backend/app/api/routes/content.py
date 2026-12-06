@@ -49,6 +49,8 @@ from app.models.kinds import (
     ContentKind,
     get_kind_spec,
     in_feed_kinds,
+    is_readable_kind,
+    readable_kinds,
 )
 from app.schemas import (
     AssetSummary,
@@ -925,10 +927,14 @@ def list_content(
             query = query.filter(or_(ItemState.content_id.is_(None), ItemState.lead_at.is_(None)))
 
     if is_unread is not None:
+        r_kinds = readable_kinds()
         if is_unread:
-            query = query.filter(or_(ItemState.content_id.is_(None), ItemState.status.is_(None), ItemState.status != "read"))
+            query = query.filter(
+                ContentItem.kind.in_(r_kinds),
+                or_(ItemState.content_id.is_(None), ItemState.status.is_(None), ItemState.status != "read"),
+            )
         else:
-            query = query.filter(ItemState.status == "read")
+            query = query.filter(or_(~ContentItem.kind.in_(r_kinds), ItemState.status == "read"))
 
     eff_sort_by = sort_by or sort
     eff_sort_order = sort_order or order
@@ -1066,7 +1072,7 @@ def list_content(
         data["favorited_at"] = st.favorited_at.isoformat() if (st and st.favorited_at) else None
         data["is_lead"] = bool(st and st.lead_at is not None)
         data["lead_at"] = st.lead_at.isoformat() if (st and st.lead_at) else None
-        data["is_unread"] = not bool(st and st.status == "read")
+        data["is_unread"] = is_readable_kind(item.kind) and not bool(st and st.status == "read")
         data["user_note"] = st.note if st else None
         data["promoted_doc_id"] = promoted_map.get(item.id)
         data["latest_judgment"] = judgments_map.get(item.id)
@@ -1259,14 +1265,21 @@ def content_stats(db: Session = Depends(get_db)):
         or 0
     )
 
-    read_count = (
+    r_kinds = readable_kinds()
+    readable_feed_total = (
         db.query(func.count(ContentItem.id))
-        .join(ItemState, ItemState.content_id == ContentItem.id)
-        .filter(no_dup_feed, ItemState.status == "read")
+        .filter(no_dup_feed, ContentItem.kind.in_(r_kinds))
         .scalar()
         or 0
     )
-    unread_count = max(0, total_feed - read_count)
+    read_count = (
+        db.query(func.count(ContentItem.id))
+        .join(ItemState, ItemState.content_id == ContentItem.id)
+        .filter(no_dup_feed, ContentItem.kind.in_(r_kinds), ItemState.status == "read")
+        .scalar()
+        or 0
+    )
+    unread_count = max(0, readable_feed_total - read_count)
 
     favorited_count = (
         db.query(func.count(ContentItem.id))
@@ -1767,6 +1780,7 @@ def mark_all_read(body: MarkAllReadRequest, db: Session = Depends(get_db)):
         .outerjoin(ItemState, ItemState.content_id == ContentItem.id)
         .filter(
             FEED_SCOPE,
+            ContentItem.kind.in_(readable_kinds()),
             is_not_duplicate_clause(),
             or_(ItemState.content_id.is_(None), ItemState.status.is_(None), ItemState.status != "read"),
         )
@@ -1815,7 +1829,7 @@ async def submit_content(body: ContentSubmit, db: Session = Depends(get_db)):
     source = (
         db.get(SourceConfig, body.source_id)
         if body.source_id
-        else _get_or_create_user_source(db, SourceType.USER_NOTE.value, "随手备忘")
+        else _get_or_create_user_source(db, SourceType.USER_NOTE.value, "备忘")
     )
     if not source:
         return error_response(404, "数据源不存在")
@@ -1935,9 +1949,9 @@ def create_memo(body: MemoCreateRequest, db: Session = Depends(get_db)):
     title = (body.title or "").strip()
     if not title:
         first_line = re.sub(r"^#+\s*", "", text_body.splitlines()[0].strip())
-        title = first_line[:80] or "随手备忘"
+        title = first_line[:80] or "备忘"
 
-    source = _get_or_create_user_source(db, SourceType.USER_NOTE.value, "随手备忘")
+    source = _get_or_create_user_source(db, SourceType.USER_NOTE.value, "备忘")
     now = utcnow()
     ext_id = f"memo:{hashlib.sha256(f'{title}:{text_body}:{now.isoformat()}'.encode('utf-8')).hexdigest()[:24]}"
 
@@ -2079,7 +2093,7 @@ def get_content(content_id: str, db: Session = Depends(get_db)):
     data["favorited_at"] = st.favorited_at.isoformat() if (st and st.favorited_at) else None
     data["is_lead"] = bool(st and st.lead_at is not None)
     data["lead_at"] = st.lead_at.isoformat() if (st and st.lead_at) else None
-    data["is_unread"] = not bool(st and st.status == "read")
+    data["is_unread"] = is_readable_kind(item.kind) and not bool(st and st.status == "read")
     data["user_note"] = st.note if st else None
     data["assets"] = item_assets
     data["content_type"] = ctype

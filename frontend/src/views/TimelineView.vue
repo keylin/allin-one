@@ -353,7 +353,7 @@ onMounted(() => {
             class="bg-white rounded-2xl border border-slate-200/70 p-12 text-center"
           >
             <p class="text-sm font-medium text-slate-600">这一天还没有留下个人记录或互动痕迹</p>
-            <p class="mt-1 text-xs text-slate-400">可点击「上一痕迹」回看最近活跃的一天，或在顶栏随手记一条备忘</p>
+            <p class="mt-1 text-xs text-slate-400">可点击「上一痕迹」回看最近活跃的一天，或在顶栏记一条备忘</p>
           </div>
 
           <!-- 0) 当日简报与综合总结（brief，置顶展示） -->

@@ -69,7 +69,7 @@ async function submitQuickMemo() {
     const tags = quickTags.value.split(/[,，\s]+/).map(t => t.trim()).filter(Boolean)
     const res = await createMemo({ content, tags, is_lead: quickLead.value })
     if (res.code === 0) {
-      toast.success('已记入待处理备忘')
+      toast.success('已记入备忘')
       quickText.value = ''
       quickTags.value = ''
       quickLead.value = false
@@ -161,7 +161,7 @@ onMounted(fetchMemos)
         <div>
           <h1 class="text-xl md:text-2xl font-bold tracking-tight text-slate-900">备忘</h1>
           <p class="mt-1 text-xs md:text-sm text-slate-500">
-            随手记录想法、线索与待核查事实（待处理池自动供 the-one /digest 消费与研判回流）
+            记录想法、线索与待核查事实（待处理池供 the-one /digest 消费与研判回流）
           </p>
         </div>
         <button
@@ -177,7 +177,7 @@ onMounted(fetchMemos)
         <textarea
           v-model="quickText"
           rows="3"
-          placeholder="随手记一条想法、观察或待验证问题……（⌘/Ctrl + Enter 立即入库）"
+          placeholder="记录想法、观察或待验证问题……（⌘/Ctrl + Enter 立即入库）"
           class="w-full resize-none rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-200 focus:border-indigo-300"
         />
         <div class="flex flex-wrap items-center justify-between gap-3">

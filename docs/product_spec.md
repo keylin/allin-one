@@ -478,7 +478,7 @@ ContentItem 不再有 `media_type` 字段。媒体通过 `MediaItem` 一对多�
 | `/feed` | 首页（顶栏） | 信息流消费、收藏晋升、打线索、研判标记 |
 | `/favorites` | 收藏（顶栏） | 精选重看视图（林迪效应） |
 | `/reading` | 阅读（顶栏） | 跨书标注与阅读流 |
-| `/memos` | 备忘（顶栏） | 个人随手记录与 `inbox / processed` 流转 |
+| `/memos` | 备忘（顶栏） | 个人备忘录入与 `inbox / processed` 流转 |
 | `/timeline` | 穿越（顶栏） | 单日回看（当日 `brief` + 备忘 + 互动事件 + 时序状态点） |
 | `/dashboard` | 仪表盘（侧栏·报告） | 系统概览、统计、告警 |
 | `/finance` | 数据仓（侧栏·报告） | 行情与宏观经济时序展示 |

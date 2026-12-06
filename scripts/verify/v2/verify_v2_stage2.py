@@ -101,10 +101,14 @@ def main() -> int:
         exported_notes = list((temp_data_dir / "export" / "note").rglob(f"{memo_id}.md"))
         assert len(exported_notes) == 1, f"备忘导出文件缺失: {exported_notes}"
 
-        # 验证待处理备忘池与线索查询
+        # 验证待处理备忘池与线索查询（备忘归属源称「备忘」、不混入 FEED_SCOPE、不计入未读）
         r_inbox = client.get("/api/content", params={"kind": "note", "state_status": "inbox"})
         assert r_inbox.json()["total"] == 1
         assert r_inbox.json()["data"][0]["body"].startswith("核查海外云厂商")
+        assert r_inbox.json()["data"][0]["source_name"] == "备忘"
+        assert r_inbox.json()["data"][0]["is_unread"] is False
+        assert client.get("/api/content").json()["total"] == 0
+        assert client.get("/api/content/stats").json()["data"]["unread"] == 0
 
         r_leads = client.get("/api/content", params={"kind": "all", "is_lead": "true"})
         assert r_leads.json()["total"] == 1 and r_leads.json()["data"][0]["id"] == memo_id
