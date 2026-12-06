@@ -58,7 +58,7 @@ def get_or_create_doc_source(db: Session) -> SourceConfig:
         return src
     src = SourceConfig(
         id=uuid.uuid4().hex,
-        name="文库",
+        name="文档库",
         source_type=SourceType.USER_DOC.value,
         schedule_enabled=False,
         schedule_mode="manual",

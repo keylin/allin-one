@@ -147,7 +147,7 @@ SOURCE_TYPES: dict[str, SourceTypeSpec] = {
         # ---- 纯归属容器 ----
         SourceTypeSpec(SourceType.USER_NOTE, "备忘", _U, Runner.NONE, _K.NOTE),
         SourceTypeSpec(SourceType.USER_FILM, "手工影片", _U, Runner.NONE, _K.FILM, domain="film"),
-        SourceTypeSpec(SourceType.USER_DOC, "文库", _U, Runner.NONE, _K.DOC),
+        SourceTypeSpec(SourceType.USER_DOC, "文档库", _U, Runner.NONE, _K.DOC),
         SourceTypeSpec(SourceType.USER_FILE, "个人文件", _U, Runner.NONE, _K.FILE),
         # D17: system.notification 默认 kind 为 brief（STREAM − 流水线，按保留期清理）
         SourceTypeSpec(SourceType.SYSTEM_NOTIFICATION, "系统简报", _N, Runner.NONE, _K.BRIEF),

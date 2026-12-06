@@ -407,7 +407,7 @@ async def trigger_collect(source_id: str, db: Session = Depends(get_db)):
 
     if not is_collectable(source.source_type):
         spec = get_spec(source.source_type)
-        hint = "请到同步管理页触发同步" if spec and spec.panel else "它只是内容的归属容器，没有可执行的采集"
+        hint = "请到数据源 · 同步源面板触发同步" if spec and spec.panel else "它只是内容的归属容器，没有可执行的采集"
         return error_response(400, f"「{source.name}」不是采集型数据源，{hint}")
 
     from app.tasks.collection_tasks import collect_single_source

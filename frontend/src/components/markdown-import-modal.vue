@@ -20,7 +20,7 @@ const assetFiles = ref([])
 const importing = ref(false)
 const result = ref(null)
 
-const kindLabel = computed(() => ({ doc: '文库', note: '备忘' }[props.kind] || props.kind))
+const kindLabel = computed(() => ({ doc: '文档库', note: '备忘' }[props.kind] || props.kind))
 
 function onPick(e) {
   const files = Array.from(e.target.files || [])

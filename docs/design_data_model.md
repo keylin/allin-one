@@ -6,7 +6,7 @@
 
 ## 1. 背景与目标
 
-allin-one 扩成全面的个人内容管理系统：图书馆、影视、文库、日记、备忘、书签、媒体文件、AI 会话，以及身体 / 财务 / 时空 / 环境等状态数据。本文档只定义**数据模型与存储模型**，是 `docs/audit_2026-09_architecture.md` 定下的"两条主线 + `content_items.kind`"约束的延伸；页面与领域功能各自另写 `design_<领域>.md`。
+allin-one 扩成全面的个人内容管理系统：图书馆、影视、文档库、备忘、书签、媒体文件、AI 会话，以及身体 / 财务 / 时空 / 环境等状态数据。本文档只定义**数据模型与存储模型**，是 `docs/audit_2026-09_architecture.md` 定下的"两条主线 + `content_items.kind`"约束的延伸；页面与领域功能各自另写 `design_<领域>.md`。
 
 **定位**：阿凡达（个人在数字世界的化身）= allin-one + the-one。allin-one 是感知与记录的一半，the-one 是认知与判断的一半；the-one 不是外部调用方（D12）。这是一套单人自用系统，只在自己设备上部署，不平台化、不推广（D36）。
 
@@ -258,7 +258,7 @@ LIBRARY = Policy(pipeline=False, retention="forever", in_feed=False)
 | 发布（文章 / 播客单集 / 在线视频） | `post` | STREAM，`promote_to=doc` | 采集（RSS、播客）；B 站动态（公共内容，不存原件）；B 站历史（存原件，派生 `played`，`at` 取 `view_at`）；B 站收藏夹（存原件，派生 `set:favorite`，`origin=sync:bilibili`，不触发晋升） | 表态：`read`、收藏；观测：播放进度 | `opened`、`played`、`judged` | 插图、主媒体（`enclosure`） |
 | 影视 | `film` | LIBRARY | Emby 同步、手工、豆瓣 | 表态：观看状态、标签 | `watched`、`played`（单集为 `location`） | 海报 |
 | 图书馆 | `book` | LIBRARY | 微信读书、Apple Books、Kindle 推送 | 观测：进度、位置 | `highlight`、`note`、`finished` | 封面、epub |
-| 文库 | `doc`（新） | LIBRARY | 导入、收藏晋升、网页剪藏 | 收藏 | — | 插图、主媒体（晋升带来） |
+| 文档库 | `doc`（新） | LIBRARY | 导入、收藏晋升、网页剪藏 | 收藏 | — | 插图、主媒体（晋升带来） |
 | 备忘 | `note` | LIBRARY + in_feed | 站点录入、Apple Notes 历史导入、IM 同步 | `inbox → processed`、线索 | — | 图片 |
 | brief | `brief`（新） | STREAM | the-one 投递（每日简报合并外部重要信息与前一日备忘/阅读回顾，及市场扫描；子类型在 `raw_data`，D39） | — | — | — |
 | 书签 | `bookmark` | LIBRARY | Safari、Chrome、GitHub Star 推送 | — | — | — |

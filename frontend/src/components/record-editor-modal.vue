@@ -18,7 +18,7 @@ const body = ref('')
 const tagsInput = ref('')
 const saving = ref(false)
 
-const kindLabel = computed(() => ({ note: '备忘', doc: '文库文章' }[props.kind] || '记录'))
+const kindLabel = computed(() => ({ note: '备忘', doc: '文档' }[props.kind] || '记录'))
 const isEdit = computed(() => !!props.record?.id)
 
 watch(() => props.visible, (v) => {

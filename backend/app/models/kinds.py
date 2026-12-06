@@ -24,7 +24,7 @@ class ContentKind(str, Enum):
     BRIEF = "brief"        # the-one 认知产物的投递副本（简报、市场扫描）
     FILM = "film"          # 影视（有 TMDb / Emby 身份的电影、剧集）
     BOOK = "book"          # 图书（微信读书、Apple Books、Kindle）
-    DOC = "doc"            # 文库（手动收藏 post 晋升、或外部导入的永久文章）
+    DOC = "doc"            # 文档库（手动收藏 post 晋升、或外部导入的永久文章）
     NOTE = "note"          # 备忘（原始记录，inbox -> processed）
     BOOKMARK = "bookmark"  # 浏览器书签
     FILE = "file"          # 真正独立的文件（上传、手动视频下载、收藏提升出的图片）
@@ -128,7 +128,7 @@ KINDS: dict[str, KindSpec] = {
         _define(
             ContentKind.DOC,
             LIBRARY,
-            label="文库",
+            label="文档库",
             state_vocab=("read",),
             record_types=("opened", "highlight", "note", "judged"),
             search_fields=("title", "body", "author"),

@@ -267,7 +267,7 @@ const syncing = computed(() => !!syncStates.value['sync.emby'])
 const syncProgress = computed(() => syncStates.value['sync.emby']?.message || '')
 
 const syncHint = computed(() => {
-  if (!stats.value?.emby_configured) return 'Emby 未配置，去同步管理绑定凭证'
+  if (!stats.value?.emby_configured) return 'Emby 未配置，去数据源 · 同步源绑定凭证'
   return '从 Emby 拉取库存与观看状态（每 30 分钟也会自动同步一次）'
 })
 
@@ -443,7 +443,7 @@ onUnmounted(() => {
           v-if="stats"
           class="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] rounded-full shrink-0"
           :class="stats.emby_configured ? 'text-emerald-600 bg-emerald-50' : 'text-slate-400 bg-slate-100'"
-          :title="stats.emby_configured ? `${stats.in_emby} 部在 Emby 库内` : 'Emby 未配置，去同步管理绑定凭证'"
+          :title="stats.emby_configured ? `${stats.in_emby} 部在 Emby 库内` : 'Emby 未配置，去数据源 · 同步源绑定凭证'"
         >
           <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" /><path d="M16 16h5v5" /></svg>
           <span class="hidden sm:inline">{{ stats.emby_configured ? `Emby ${stats.in_emby}` : 'Emby 未配置' }}</span>
@@ -552,7 +552,7 @@ onUnmounted(() => {
           </div>
           <p class="text-sm text-slate-500 font-medium mb-1">{{ totalCount === 0 && !activeFilterCount && !searchQuery ? '影视库还是空的' : '没有匹配的影片' }}</p>
           <p class="text-xs text-slate-400">
-            <template v-if="totalCount === 0 && !activeFilterCount && !searchQuery">去 <router-link to="/sync" class="text-indigo-500 hover:underline">同步管理</router-link> 拉取 Emby，或点右上角「添加」</template>
+            <template v-if="totalCount === 0 && !activeFilterCount && !searchQuery">去 <router-link :to="{ path: '/sources', query: { tab: 'sync' } }" class="text-indigo-500 hover:underline">数据源 · 同步源</router-link> 拉取 Emby，或点右上角「添加」</template>
             <template v-else>换个筛选条件试试</template>
           </p>
         </div>

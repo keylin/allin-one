@@ -279,12 +279,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto">
-    <div class="max-w-2xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
-      <!-- Header -->
-      <div class="mb-6">
-        <h1 class="text-xl font-bold tracking-tight text-gray-900">同步管理</h1>
-        <p class="mt-1 text-sm text-gray-500">管理外部平台数据同步，绑定凭证一键同步</p>
+  <div>
+    <div class="max-w-3xl mx-auto px-4 sm:px-6 py-5">
+      <!-- Intro -->
+      <div class="mb-4">
+        <p class="text-xs text-slate-500">管理外部与内置个人数据同步插件（绑定平台凭证一键对账同步，或配合客户端推送）</p>
       </div>
 
       <!-- Loading -->

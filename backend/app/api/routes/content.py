@@ -2523,7 +2523,7 @@ def update_content_record(
     body: ContentRecordUpdateRequest,
     db: Session = Depends(get_db),
 ):
-    """编辑记录类条目（备忘 `note`、日记 `journal`、文库 `doc`、书签 `bookmark`，D28）"""
+    """编辑记录类条目（备忘 `note`、文档库 `doc`、书签 `bookmark`，D28/D39）"""
     from app.services.library_export import export_library_item
 
     item = db.get(ContentItem, content_id)

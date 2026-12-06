@@ -52,7 +52,7 @@ async function fetchDocs() {
       items.value = res.data || []
       total.value = res.total || 0
     } else {
-      toast.error(res.message || '加载文库失败')
+      toast.error(res.message || '加载文档库失败')
     }
   } catch {
     toast.error('网络错误')
@@ -100,7 +100,7 @@ async function handleToggleLead(item) {
 }
 
 async function handleDelete(item) {
-  if (!window.confirm(`确认从文库删除《${item.title}》？派生导出文件也将同步移除。`)) return
+  if (!window.confirm(`确认从文档库删除《${item.title}》？派生导出文件也将同步移除。`)) return
   try {
     const res = await deleteContent(item.id)
     if (res.code === 0) {
@@ -169,9 +169,9 @@ onMounted(fetchDocs)
       <!-- 顶部栏 -->
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 class="text-xl md:text-2xl font-bold tracking-tight text-slate-900">文库</h1>
+          <h1 class="text-xl md:text-2xl font-bold tracking-tight text-slate-900">文档库</h1>
           <p class="mt-1 text-xs md:text-sm text-slate-500">
-            永久保留的深度文章与资料（收藏晋升落地或外部 Markdown 导入，共 {{ total }} 篇）
+            永久保留的深度文章与文档资料（收藏晋升落地或外部 Markdown 导入，共 {{ total }} 篇）
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
@@ -247,7 +247,7 @@ onMounted(fetchDocs)
         v-else-if="!items.length"
         class="bg-white rounded-2xl border border-slate-200/70 p-14 text-center space-y-2"
       >
-        <p class="text-sm font-medium text-slate-600">文库中暂无匹配条目</p>
+        <p class="text-sm font-medium text-slate-600">文档库中暂无匹配条目</p>
         <p class="text-xs text-slate-400">在信息流中手动收藏文章会自动晋升落盘到这里，也可以直接点击右上角「导入 Markdown」</p>
       </div>
 
@@ -278,7 +278,7 @@ onMounted(fetchDocs)
 
           <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-400">
             <div class="flex items-center gap-2 min-w-0 truncate">
-              <span class="font-medium text-slate-500 truncate">{{ doc.author || doc.source_name || '文库' }}</span>
+              <span class="font-medium text-slate-500 truncate">{{ doc.author || doc.source_name || '文档库' }}</span>
               <span>·</span>
               <span class="shrink-0">{{ formatTimeShort(doc.published_at || doc.collected_at) }}</span>
               <span v-if="doc.reading_time_min" class="shrink-0">· {{ doc.reading_time_min }} 分钟</span>

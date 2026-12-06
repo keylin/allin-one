@@ -75,22 +75,22 @@ const res = await listSources({ page: 1, page_size: 20 })  // res = {code, data,
 |-------------------|----------------------|------------------|
 | /                 | → /feed              | 重定向到信息流     |
 | /login            | LoginView.vue        | API Key 认证     |
-| /dashboard        | DashboardView.vue    | 统计概览、告警    |
-| /feed             | FeedView.vue         | 卡片式信息流      |
-| /favorites        | FavoritesView.vue    | 收藏内容视图      |
-| /sources          | SourcesView.vue      | 数据源 CRUD      |
-| /content          | ContentView.vue      | 内容表格管理      |
-| /pipelines        | PipelinesView.vue    | 流水线（执行记录+模板+提示词） |
-| /media            | media-view.vue       | 媒体管理（视频/音频） |
-| /finance          | FinanceView.vue      | 金融数据展示      |
-| /settings         | SettingsView.vue     | 系统设置          |
-| /ebook            | EbookView.vue        | 书架管理          |
+| /feed             | FeedView.vue         | 卡片式信息流（顶栏·首页） |
+| /favorites        | FavoritesView.vue    | 精选收藏视图（顶栏·收藏） |
+| /reading          | ReadingView.vue      | 阅读标注流（顶栏·阅读） |
+| /memos            | MemosView.vue        | 个人备忘录入与处理流转（顶栏·备忘，D39） |
+| /timeline         | TimelineView.vue     | 单日回看与行为状态聚合（顶栏·穿越，D39） |
+| /dashboard        | DashboardView.vue    | 统计概览、告警（侧栏·仪表盘） |
+| /finance          | FinanceView.vue      | 行情与宏观时序展示（侧栏·数据，D40） |
+| /content          | ContentView.vue      | 内容收件箱表格管理（侧栏·信息箱，D40） |
+| /library          | LibraryView.vue      | 永久留存文章与文档（侧栏·文档库，D40） |
+| /ebook            | EbookView.vue        | 书架管理（侧栏·图书馆） |
 | /ebook/:id        | ebook-detail-view.vue | 书籍详情         |
-| /sync             | SyncView.vue         | 同步管理          |
-| /films            | FilmsView.vue        | 影视资料库（Emby 同步 + 手工标记） |
-| /reading          | ReadingView.vue      | 阅读标注          |
+| /films            | FilmsView.vue        | 影视资料库（侧栏·影视库） |
+| /sources          | SourcesView.vue      | 数据源管理：采集源 + 同步源双页签（侧栏·数据源，D40） |
+| /settings         | SettingsView.vue     | 系统设置（侧栏·系统设置） |
 
-旧路由兼容: `/video-download` → `/media`, `/videos` → `/media`, `/processing` → `/pipelines`, `/prompt-templates` → `/pipelines?tab=prompts`, `/annotations` → `/reading`
+旧路由兼容: `/annotations` → `/reading`, `/sync` → `/sources?tab=sync`（`/media` 与 `/pipelines` 已于 v2 裁撤，见 D28/D38）
 
 ## URL 状态持久化
 

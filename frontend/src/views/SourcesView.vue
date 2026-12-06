@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onUnmounted, computed } from 'vue'
+import { ref, watch, onMounted, onUnmounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import dayjs from 'dayjs'
 import { useSourcesStore } from '@/stores/sources'
@@ -9,6 +9,7 @@ import SourceFormModal from '@/components/source-form-modal.vue'
 import ContentSubmitModal from '@/components/content-submit-modal.vue'
 import SourceDetailPanel from '@/components/source-detail-panel.vue'
 import DetailDrawer from '@/components/detail-drawer.vue'
+import SyncSourcesPanel from '@/components/sync-sources-panel.vue'
 import { importOPML, exportOPML, importFull, exportFull, getSource } from '@/api/sources'
 import { asConfigObject } from '@/utils/config'
 
@@ -16,6 +17,16 @@ const route = useRoute()
 const router = useRouter()
 const store = useSourcesStore()
 const toast = useToast()
+
+const activeTab = ref(route.query.tab === 'sync' ? 'sync' : 'collect')
+watch(() => route.query.tab, (t) => {
+  activeTab.value = t === 'sync' ? 'sync' : 'collect'
+})
+function switchTab(tab) {
+  activeTab.value = tab
+  if (tab === 'sync') drawerVisible.value = false
+  syncQueryParams()
+}
 
 const fileInputRef = ref(null)
 const jsonFileInputRef = ref(null)
@@ -103,6 +114,7 @@ function getDisplayUrl(source) {
 
 function syncQueryParams() {
   const query = {}
+  if (activeTab.value === 'sync') query.tab = 'sync'
   if (searchQuery.value) query.q = searchQuery.value
   if (filterType.value) query.type = filterType.value
   if (filterCategory.value) query.category = filterCategory.value
@@ -492,8 +504,22 @@ async function handleExportFull() {
     <div class="px-4 pt-3 pb-2 space-y-2.5 sticky top-0 bg-white z-10 border-b border-slate-100 shrink-0">
       <!-- Header -->
       <div class="flex items-center justify-between gap-2">
-        <p class="text-xs text-slate-400">{{ store.total }} 个数据源</p>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-3">
+          <div class="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs font-medium">
+            <button
+              class="px-3 py-1.5 rounded-md transition-all"
+              :class="activeTab === 'collect' ? 'bg-white shadow-sm text-slate-900 font-semibold' : 'text-slate-500 hover:text-slate-700'"
+              @click="switchTab('collect')"
+            >采集源</button>
+            <button
+              class="px-3 py-1.5 rounded-md transition-all"
+              :class="activeTab === 'sync' ? 'bg-white shadow-sm text-indigo-700 font-semibold' : 'text-slate-500 hover:text-slate-700'"
+              @click="switchTab('sync')"
+            >同步源</button>
+          </div>
+          <p v-if="activeTab === 'collect'" class="text-xs text-slate-400 hidden sm:inline">{{ store.total }} 个数据源</p>
+        </div>
+        <div v-if="activeTab === 'collect'" class="flex items-center gap-2">
           <button
             class="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-all disabled:opacity-50"
             title="一键采集全部"
@@ -624,7 +650,7 @@ async function handleExportFull() {
       </div>
 
       <!-- Batch action bar -->
-      <div v-if="selectedIds.length > 0" class="flex items-center gap-2">
+      <div v-if="activeTab === 'collect' && selectedIds.length > 0" class="flex items-center gap-2">
         <span class="text-sm text-slate-500">已选 {{ selectedIds.length }}</span>
         <button
           class="px-3 py-1.5 text-xs font-medium text-red-600 bg-red-50 hover:bg-red-100 rounded-lg transition-all duration-200"
@@ -637,7 +663,7 @@ async function handleExportFull() {
       </div>
 
       <!-- Filter bar -->
-      <div v-else class="flex flex-wrap items-center gap-3">
+      <div v-else-if="activeTab === 'collect'" class="flex flex-wrap items-center gap-3">
       <!-- Category tabs -->
       <div class="flex items-center gap-1 bg-slate-100/60 rounded-lg p-0.5">
         <button
@@ -686,7 +712,8 @@ async function handleExportFull() {
 
     <!-- Scrollable content -->
     <div class="flex-1 overflow-y-auto">
-      <div class="px-4 py-4">
+      <SyncSourcesPanel v-if="activeTab === 'sync'" />
+      <div v-else class="px-4 py-4">
 
     <!-- Loading -->
     <div v-if="store.loading" class="flex items-center justify-center py-16">
@@ -846,14 +873,14 @@ async function handleExportFull() {
                   >
                     {{ collectingId === source.id ? '采集中...' : '采集' }}
                   </button>
-                  <!-- 同步类数据源没有采集器，由同步管理页驱动（后端 runner 字段决定，见源类型注册表） -->
-                  <router-link
+                  <!-- 同步类数据源没有采集器，由「同步源」页签驱动（后端 runner 字段决定，见源类型注册表） -->
+                  <button
                     v-else-if="source.runner === 'syncer' || source.runner === 'push'"
-                    to="/sync"
                     class="px-2 py-1 text-xs font-medium text-emerald-600 hover:bg-emerald-50 rounded-lg transition-all duration-200"
+                    @click.stop="switchTab('sync')"
                   >
                     去同步
-                  </router-link>
+                  </button>
                   <button
                     class="px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg transition-all duration-200"
                     @click="openEdit(source)"

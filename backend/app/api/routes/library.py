@@ -37,7 +37,7 @@ router = APIRouter()
 _FRONTMATTER_RE = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*(?:\r?\n|$)", re.DOTALL)
 
 _KIND_TO_USER_SOURCE: dict[str, tuple[str, str]] = {
-    ContentKind.DOC.value: (SourceType.USER_DOC.value, "文库"),
+    ContentKind.DOC.value: (SourceType.USER_DOC.value, "文档库"),
     ContentKind.NOTE.value: (SourceType.USER_NOTE.value, "备忘"),
     ContentKind.FILE.value: (SourceType.USER_FILE.value, "个人文件"),
 }
@@ -162,7 +162,7 @@ def _parse_flexible_datetime(val: Any) -> datetime | None:
 
 
 def _get_or_create_library_source(db: Session, kind: str) -> SourceConfig:
-    stype, default_name = _KIND_TO_USER_SOURCE.get(kind, (SourceType.USER_DOC.value, "文库"))
+    stype, default_name = _KIND_TO_USER_SOURCE.get(kind, (SourceType.USER_DOC.value, "文档库"))
     existing = db.query(SourceConfig).filter(SourceConfig.source_type == stype).first()
     if existing:
         return existing

@@ -15,7 +15,7 @@ const routes = [
   { path: '/ebook/:id', component: () => import('@/views/ebook-detail-view.vue') },
   { path: '/films', component: () => import('@/views/FilmsView.vue') },
   { path: '/annotations', redirect: '/reading' },
-  { path: '/sync', component: () => import('@/views/SyncView.vue') },
+  { path: '/sync', redirect: { path: '/sources', query: { tab: 'sync' } } },
   { path: '/reading', component: () => import('@/views/ReadingView.vue') },
   { path: '/finance', component: () => import('@/views/FinanceView.vue') },
   { path: '/settings', component: () => import('@/views/SettingsView.vue') },
