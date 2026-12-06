@@ -9,6 +9,8 @@ import DOMPurify from 'dompurify'
 import { formatTimeFull, formatTimeShort } from '@/utils/time'
 import { useToast } from '@/composables/useToast'
 import JudgmentBadge from '@/components/common/judgment-badge.vue'
+import TranslateToggle from '@/components/common/translate-toggle.vue'
+import { useBodyTranslation } from '@/composables/useBodyTranslation'
 
 const props = defineProps({
   item: { type: Object, required: true },
@@ -33,7 +35,7 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   }
 })
 
-const md = new MarkdownIt({ html: true, linkify: true, typographer: true })
+const md = new MarkdownIt({ html: true, linkify: true, typographer: true, breaks: true })
 
 const contentViewMode = ref('best') // 'best' | 'processed' | 'raw'
 const dupExpanded = ref(false)
@@ -99,11 +101,8 @@ const renderedContent = computed(() => {
       FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'select'],
     })
   }
-  // Markdown fallback（兼容历史纯文本数据）
-  if (text.includes('##') || text.includes('**') || text.includes('[](')) {
-    return md.render(text)
-  }
-  return `<pre class="whitespace-pre-wrap">${text}</pre>`
+  // Markdown / 纯文本分段渲染
+  return DOMPurify.sanitize(md.render(text))
 })
 
 const renderedRawContent = computed(() => {
@@ -224,6 +223,16 @@ function resetViewMode() {
   contentViewMode.value = 'best'
 }
 
+// 阅读辅助翻译（D41）：桌面 Chrome 本地译中文对照，译文不入库
+const bodyRef = ref(null)
+const tr = useBodyTranslation({
+  containerRef: bodyRef,
+  html: () => displayedBodyHtml.value,
+  title: () => props.item?.title || '',
+  itemKey: () => props.item?.id || '',
+  disabled: () => props.isMobileOverlay,
+})
+
 function formatTime(t) {
   return formatTimeFull(t)
 }
@@ -299,7 +308,10 @@ defineExpose({ resetViewMode })
   <!-- 桌面端标题 + 操作按钮 + 元信息 -->
   <div v-else>
     <div class="flex items-start justify-between gap-3">
-      <h2 class="text-base md:text-xl font-bold text-slate-900 mb-1 md:mb-2 min-w-0 line-clamp-2" :title="item.title">{{ item.title }}</h2>
+      <div class="min-w-0 flex-1 mb-1 md:mb-2">
+        <h2 class="text-base md:text-xl font-bold text-slate-900 line-clamp-2" :title="item.title">{{ item.title }}</h2>
+        <p v-if="tr.titleZh && tr.showTranslation" class="mt-1 text-sm md:text-base font-normal text-slate-500" translate="no">{{ tr.titleZh }}</p>
+      </div>
       <div class="hidden md:flex items-center gap-1 shrink-0">
         <a
           v-if="item.url"
@@ -562,8 +574,10 @@ defineExpose({ resetViewMode })
 
     <!-- 正文内容（智能选择最佳版本） -->
     <div v-if="displayedBodyHtml" class="relative" :class="isMobileOverlay ? 'px-4 py-2' : 'bg-white rounded-xl p-6 shadow-sm border border-slate-100'">
-      <div v-if="hasBothVersions && !isMobileOverlay" class="absolute top-4 right-4 z-10">
+      <div v-if="!isMobileOverlay" class="absolute top-4 right-4 z-10 flex items-center gap-2">
+        <TranslateToggle :tr="tr" />
         <button
+          v-if="hasBothVersions"
           class="inline-flex items-center gap-1.5 px-2.5 md:px-3 py-1 text-xs font-medium rounded-lg border border-slate-200 text-slate-500 hover:text-slate-700 hover:border-slate-300 bg-white transition-all shadow-sm"
           @click="toggleContentView"
         >
@@ -573,7 +587,7 @@ defineExpose({ resetViewMode })
           {{ currentViewLabel === '处理版' ? '查看原文' : '查看处理版' }}
         </button>
       </div>
-      <div class="prose prose-sm max-w-none markdown-content text-slate-700 mt-2" v-html="displayedBodyHtml" @dblclick="handleContentDblClick"></div>
+      <div ref="bodyRef" class="prose prose-sm max-w-none markdown-content text-slate-700 mt-2" :class="{ 'zh-tr-hidden': !tr.showTranslation, 'pt-6': !isMobileOverlay && (hasBothVersions || tr.hasToggle) }" v-html="displayedBodyHtml" @dblclick="handleContentDblClick"></div>
     </div>
 
     <!-- 弹性间距：内容短时将按钮推到下半屏 -->

@@ -158,6 +158,7 @@ error('操作失败', { duration: 5000 })
 | Composable | 说明 |
 |------------|------|
 | `useAutoRead` | 自动标记内容已读 |
+| `useBodyTranslation` | 桌面阅读辅助翻译（调用浏览器本地 `Translator` / `LanguageDetector` API 生成段落中文对照，译文不入库，D41） |
 | `useContentChat` | 内容 AI 对话 |
 | `useDebounce` | 防抖 |
 | `useIntersectionObserver` | 交叉观察器（懒加载等） |

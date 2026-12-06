@@ -2,6 +2,21 @@
 @tailwind components;
 @tailwind utilities;
 
+/* 阅读辅助翻译（D41）：译文追加在原段落内形成中英对照 */
+.zh-tr {
+  display: block;
+  margin-top: 0.25em;
+  color: rgb(100 116 139);
+  font-size: 0.95em;
+  font-weight: 400;
+  font-style: normal;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+.zh-tr-hidden .zh-tr {
+  display: none;
+}
+
 @layer utilities {
   /* 横向滚动容器（过滤器快捷方式等）隐藏滚动条本身，滚动能力保留 */
   .scrollbar-hide {

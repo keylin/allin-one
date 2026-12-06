@@ -6,6 +6,8 @@ import IframeVideoPlayer from '@/components/iframe-video-player.vue'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import { formatTimeFull } from '@/utils/time'
+import TranslateToggle from '@/components/common/translate-toggle.vue'
+import { useBodyTranslation } from '@/composables/useBodyTranslation'
 
 const props = defineProps({
   contentId: { type: String, default: null },
@@ -25,7 +27,7 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   }
 })
 
-const md = new MarkdownIt({ html: true, linkify: true, typographer: true })
+const md = new MarkdownIt({ html: true, linkify: true, typographer: true, breaks: true })
 
 const availableTabs = computed(() => {
   const tabs = []
@@ -177,11 +179,7 @@ const renderedContent = computed(() => {
       FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'select'],
     })
   }
-  // Markdown fallback（兼容历史纯文本数据）
-  if (text.includes('##') || text.includes('**') || text.includes('[](')) {
-    return md.render(text)
-  }
-  return `<pre class="whitespace-pre-wrap">${text}</pre>`
+  return DOMPurify.sanitize(md.render(text))
 })
 
 const renderedRawContent = computed(() => {
@@ -258,6 +256,15 @@ function formatTime(t) {
   return formatTimeFull(t)
 }
 
+// 阅读辅助翻译（D41）：桌面 Chrome 本地译中文对照，译文不入库
+const bodyRef = ref(null)
+const tr = useBodyTranslation({
+  containerRef: bodyRef,
+  html: () => (activeTab.value === 'read' ? renderedContent.value : ''),
+  title: () => content.value?.title || '',
+  itemKey: () => content.value?.id || '',
+})
+
 defineExpose({ content })
 </script>
 
@@ -275,7 +282,8 @@ defineExpose({ content })
     <div class="flex-1 overflow-y-auto overflow-x-hidden p-6 space-y-6">
       <!-- Title + meta -->
       <div>
-        <h2 class="text-xl font-bold text-slate-900 mb-2">{{ content.title }}</h2>
+        <h2 class="text-xl font-bold text-slate-900 mb-1">{{ content.title }}</h2>
+        <p v-if="tr.titleZh && tr.showTranslation" class="text-base text-slate-500 mb-2" translate="no">{{ tr.titleZh }}</p>
         <div class="flex items-center gap-3 text-sm text-slate-400 flex-wrap">
           <span class="font-medium text-slate-500">{{ content.source_name || '未知来源' }}</span>
           <span v-if="content.author">{{ content.author }}</span>
@@ -398,7 +406,12 @@ defineExpose({ content })
         </div>
 
         <!-- Processed Content -->
-        <div v-if="renderedContent" class="prose prose-sm max-w-none markdown-content text-slate-700" v-html="renderedContent"></div>
+        <div v-if="renderedContent" class="relative">
+          <div v-if="tr.hasToggle" class="flex justify-end mb-2">
+            <TranslateToggle :tr="tr" />
+          </div>
+          <div ref="bodyRef" class="prose prose-sm max-w-none markdown-content text-slate-700" :class="{ 'zh-tr-hidden': !tr.showTranslation }" v-html="renderedContent"></div>
+        </div>
       </div>
 
       <!-- Tab Content: Processed Data -->

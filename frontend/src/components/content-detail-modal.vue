@@ -7,6 +7,8 @@ import { useDoubleTapClose } from '@/composables/useDoubleTapClose'
 import { useToast } from '@/composables/useToast'
 import ChatPanel from '@/components/feed/chat-panel.vue'
 import JudgmentBadge from '@/components/common/judgment-badge.vue'
+import TranslateToggle from '@/components/common/translate-toggle.vue'
+import { useBodyTranslation } from '@/composables/useBodyTranslation'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import dayjs from 'dayjs'
@@ -74,6 +76,7 @@ const md = new MarkdownIt({
   html: true,
   linkify: true,
   typographer: true,
+  breaks: true,
 })
 
 // --- Lightbox 图片浏览器 ---
@@ -218,11 +221,7 @@ const renderedContent = computed(() => {
     })
   }
 
-  if (text.includes('##') || text.includes('**') || text.includes('[](')) {
-    return md.render(text)
-  }
-
-  return `<pre class="whitespace-pre-wrap">${text}</pre>`
+  return DOMPurify.sanitize(md.render(text))
 })
 
 // 从 raw_data 提取 RSS 原文 HTML 并 sanitize
@@ -356,6 +355,15 @@ const hasBothVersions = computed(() => {
   return !!content.value?.body && hasRawContent.value
 })
 
+// 阅读辅助翻译（D41）：桌面 Chrome 本地译中文对照，译文不入库
+const bodyRef = ref(null)
+const tr = useBodyTranslation({
+  containerRef: bodyRef,
+  html: () => (props.visible ? displayedBodyHtml.value : ''),
+  title: () => (props.visible ? content.value?.title || '' : ''),
+  itemKey: () => (props.visible ? content.value?.id || '' : ''),
+})
+
 const currentViewLabel = computed(() => {
   if (contentViewMode.value === 'raw') return '原文'
   if (contentViewMode.value === 'processed') return '处理版'
@@ -413,7 +421,8 @@ function formatTime(t) {
         <!-- Header -->
         <div class="flex items-start justify-between p-3 sm:p-4 md:p-6 border-b border-slate-100">
           <div class="flex-1 min-w-0 pr-2 md:pr-4">
-            <h2 class="text-base md:text-xl font-bold text-slate-900 mb-1 md:mb-2 line-clamp-2">{{ content?.title || '内容详情' }}</h2>
+            <h2 class="text-base md:text-xl font-bold text-slate-900 mb-1 line-clamp-2">{{ content?.title || '内容详情' }}</h2>
+            <p v-if="tr.titleZh && tr.showTranslation" class="text-sm md:text-base text-slate-500 mb-1.5" translate="no">{{ tr.titleZh }}</p>
             <div class="flex items-center gap-1.5 md:gap-3 text-sm md:text-xs text-slate-400 flex-wrap">
               <span v-if="content?.source_name" class="font-medium text-slate-500">{{ content.source_name }}</span>
               <span v-if="content?.published_at" title="发布时间">发布于 {{ formatTime(content.published_at) }}</span>
@@ -508,8 +517,10 @@ function formatTime(t) {
 
             <!-- 正文内容（智能选择最佳版本） -->
             <div v-if="displayedBodyHtml" class="bg-slate-50 rounded-xl p-4 md:p-6 relative">
-              <div v-if="hasBothVersions" class="absolute top-4 right-4 z-10">
+              <div class="absolute top-4 right-4 z-10 flex items-center gap-2">
+                <TranslateToggle :tr="tr" />
                 <button
+                  v-if="hasBothVersions"
                   class="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-lg border border-slate-200 text-slate-500 hover:text-slate-700 hover:border-slate-300 bg-white transition-all shadow-sm"
                   @click="toggleContentView"
                 >
@@ -519,7 +530,7 @@ function formatTime(t) {
                   {{ currentViewLabel === '处理版' ? '查看原文' : '查看处理版' }}
                 </button>
               </div>
-              <div class="prose prose-sm max-w-none markdown-content text-slate-700 mt-2" v-html="displayedBodyHtml" @dblclick="handleContentDblClick"></div>
+              <div ref="bodyRef" class="prose prose-sm max-w-none markdown-content text-slate-700 mt-2" :class="{ 'zh-tr-hidden': !tr.showTranslation, 'pt-6': hasBothVersions || tr.hasToggle }" v-html="displayedBodyHtml" @dblclick="handleContentDblClick"></div>
             </div>
 
             <!-- 图片浏览器 Lightbox -->
