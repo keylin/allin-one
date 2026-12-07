@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { listContent, createMemo, markContent, toggleLead, deleteContent } from '@/api/content'
 import { renderMarkdown } from '@/utils/markdown'
 import { formatTimeShort } from '@/utils/time'
@@ -17,11 +17,21 @@ const quickLead = ref(false)
 const creating = ref(false)
 
 // 列表状态
+const scrollRef = ref(null)
 const items = ref([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = 30
 const loading = ref(false)
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
+
+async function goToPage(p) {
+  const next = Math.min(Math.max(1, p), totalPages.value)
+  if (next === page.value) return
+  page.value = next
+  await fetchMemos()
+  scrollRef.value?.scrollTo({ top: 0, behavior: 'auto' })
+}
 
 const statusTab = ref('inbox') // inbox | processed | all
 const leadsOnly = ref(false)
@@ -148,13 +158,14 @@ async function handleDelete(memo) {
 watch([statusTab, leadsOnly, activeTag], () => {
   page.value = 1
   fetchMemos()
+  scrollRef.value?.scrollTo({ top: 0, behavior: 'auto' })
 })
 
 onMounted(fetchMemos)
 </script>
 
 <template>
-  <div class="min-h-full bg-slate-50/50">
+  <div ref="scrollRef" class="h-full overflow-y-auto bg-slate-50/50">
     <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-5 md:py-8 space-y-6">
       <!-- 标题栏 -->
       <div class="flex items-center justify-between gap-4">
@@ -318,6 +329,23 @@ onMounted(fetchMemos)
             >#{{ t }}</button>
           </div>
         </article>
+      </div>
+
+      <!-- 分页 -->
+      <div v-if="total > pageSize" class="flex items-center justify-between gap-3 pt-2 pb-4">
+        <span class="text-xs text-slate-500">第 {{ page }} / {{ totalPages }} 页（共 {{ total }} 条）</span>
+        <div class="flex items-center gap-2">
+          <button
+            :disabled="page <= 1 || loading"
+            class="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+            @click="goToPage(page - 1)"
+          >上一页</button>
+          <button
+            :disabled="page >= totalPages || loading"
+            class="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+            @click="goToPage(page + 1)"
+          >下一页</button>
+        </div>
       </div>
     </div>
 

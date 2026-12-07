@@ -233,7 +233,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="min-h-full bg-slate-50/50">
+  <div class="h-full overflow-y-auto bg-slate-50/50">
     <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5 md:py-8 space-y-6">
       <!-- 顶部控制栏 -->
       <section class="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-4 md:p-6 space-y-4">

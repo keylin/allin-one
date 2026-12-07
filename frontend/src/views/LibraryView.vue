@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { listContent, getContent, toggleLead, toggleFavorite, deleteContent, incrementView } from '@/api/content'
 import { rebuildExports } from '@/api/library'
@@ -14,11 +14,29 @@ const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 
+const scrollRef = ref(null)
 const items = ref([])
 const total = ref(0)
-const page = ref(1)
+const page = ref(Math.max(1, parseInt(route.query.page, 10) || 1))
 const pageSize = 24
+const jumpInput = ref('')
 const loading = ref(false)
+
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
+
+const visiblePages = computed(() => {
+  const tp = totalPages.value
+  const cur = page.value
+  if (tp <= 7) return Array.from({ length: tp }, (_, i) => i + 1)
+  const pages = [1]
+  const start = Math.max(2, cur - 1)
+  const end = Math.min(tp - 1, cur + 1)
+  if (start > 2) pages.push('…')
+  for (let p = start; p <= end; p++) pages.push(p)
+  if (end < tp - 1) pages.push('…')
+  pages.push(tp)
+  return pages
+})
 
 const keyword = ref('')
 const activeTag = ref('')
@@ -58,6 +76,55 @@ async function fetchDocs() {
     toast.error('网络错误')
   } finally {
     loading.value = false
+  }
+}
+
+function syncPageQuery(p) {
+  const q = { ...route.query }
+  if (p > 1) q.page = String(p)
+  else delete q.page
+  router.replace({ query: q }).catch(() => {})
+}
+
+async function goToPage(targetPage, { scrollTop = true } = {}) {
+  const next = Math.min(Math.max(1, targetPage), totalPages.value)
+  if (next === page.value && items.value.length) return
+  page.value = next
+  syncPageQuery(next)
+  await fetchDocs()
+  if (scrollTop) scrollRef.value?.scrollTo({ top: 0, behavior: 'auto' })
+}
+
+function handleJumpPage() {
+  const n = parseInt(jumpInput.value, 10)
+  jumpInput.value = ''
+  if (!Number.isNaN(n)) goToPage(n)
+}
+
+const currentModalIndex = computed(() => items.value.findIndex(x => x.id === detailId.value))
+const globalModalIndex = computed(() =>
+  currentModalIndex.value >= 0 ? (page.value - 1) * pageSize + currentModalIndex.value : 0
+)
+const modalHasPrev = computed(() => globalModalIndex.value > 0)
+const modalHasNext = computed(() => total.value > 0 && globalModalIndex.value < total.value - 1)
+
+async function handleModalPrev() {
+  const idx = currentModalIndex.value
+  if (idx > 0) {
+    openReader(items.value[idx - 1])
+  } else if (page.value > 1) {
+    await goToPage(page.value - 1, { scrollTop: false })
+    if (items.value.length) openReader(items.value[items.value.length - 1])
+  }
+}
+
+async function handleModalNext() {
+  const idx = currentModalIndex.value
+  if (idx >= 0 && idx < items.value.length - 1) {
+    openReader(items.value[idx + 1])
+  } else if (page.value < totalPages.value) {
+    await goToPage(page.value + 1, { scrollTop: false })
+    if (items.value.length) openReader(items.value[0])
   }
 }
 
@@ -141,7 +208,9 @@ async function handleModalFavorite(id) {
 
 watch([filterMode, activeTag], () => {
   page.value = 1
+  syncPageQuery(1)
   fetchDocs()
+  scrollRef.value?.scrollTo({ top: 0, behavior: 'auto' })
 })
 
 watch(() => route.query.id, (qid) => {
@@ -164,7 +233,7 @@ onMounted(fetchDocs)
 </script>
 
 <template>
-  <div class="min-h-full bg-slate-50/50">
+  <div ref="scrollRef" class="h-full overflow-y-auto bg-slate-50/50">
     <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5 md:py-8 space-y-6">
       <!-- 顶部栏 -->
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -225,7 +294,7 @@ onMounted(fetchDocs)
           <button class="hover:text-indigo-900" @click="activeTag = ''">×</button>
         </span>
 
-        <form class="flex-1 min-w-[200px] flex gap-2" @submit.prevent="page = 1; fetchDocs()">
+        <form class="flex-1 min-w-[200px] flex gap-2" @submit.prevent="page = 1; syncPageQuery(1); fetchDocs()">
           <input
             v-model="keyword"
             placeholder="全文检索标题、正文、作者或研判结论…"
@@ -313,24 +382,64 @@ onMounted(fetchDocs)
       </div>
 
       <!-- 分页 -->
-      <div v-if="total > pageSize" class="flex items-center justify-center gap-3 pt-2">
-        <button
-          :disabled="page <= 1"
-          class="px-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-white disabled:opacity-40"
-          @click="page--; fetchDocs()"
-        >上一页</button>
-        <span class="text-xs text-slate-500">第 {{ page }} / {{ Math.ceil(total / pageSize) }} 页</span>
-        <button
-          :disabled="page * pageSize >= total"
-          class="px-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-white disabled:opacity-40"
-          @click="page++; fetchDocs()"
-        >下一页</button>
+      <div v-if="total > pageSize" class="flex flex-wrap items-center justify-between gap-3 pt-2 pb-4">
+        <span class="text-xs text-slate-500">
+          第 {{ page }} / {{ totalPages }} 页（共 {{ total }} 篇）
+        </span>
+
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button
+            :disabled="page <= 1 || loading"
+            class="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            @click="goToPage(page - 1)"
+          >上一页</button>
+
+          <template v-for="(p, idx) in visiblePages" :key="`${p}-${idx}`">
+            <span v-if="p === '…'" class="px-1.5 text-xs text-slate-400 select-none">…</span>
+            <button
+              v-else
+              :disabled="loading"
+              class="min-w-[30px] px-2 py-1.5 text-xs font-medium rounded-lg border transition-colors"
+              :class="p === page
+                ? 'border-indigo-600 bg-indigo-600 text-white'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'"
+              @click="goToPage(p)"
+            >{{ p }}</button>
+          </template>
+
+          <button
+            :disabled="page >= totalPages || loading"
+            class="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            @click="goToPage(page + 1)"
+          >下一页</button>
+
+          <form v-if="totalPages > 7" class="inline-flex items-center gap-1 ml-1" @submit.prevent="handleJumpPage">
+            <input
+              v-model="jumpInput"
+              type="number"
+              min="1"
+              :max="totalPages"
+              placeholder="页码"
+              class="w-14 px-2 py-1 text-xs rounded-lg border border-slate-200 bg-white text-center focus:outline-none focus:ring-2 focus:ring-indigo-200"
+            />
+            <button
+              type="submit"
+              class="px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            >跳转</button>
+          </form>
+        </div>
       </div>
     </div>
 
     <ContentDetailModal
       :visible="detailVisible"
       :content-id="detailId"
+      :current-index="globalModalIndex"
+      :total-count="total"
+      :has-prev="modalHasPrev"
+      :has-next="modalHasNext"
+      @prev="handleModalPrev"
+      @next="handleModalNext"
       @close="closeDetail"
       @favorite="handleModalFavorite"
     />
