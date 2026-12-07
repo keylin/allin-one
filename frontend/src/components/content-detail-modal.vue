@@ -246,6 +246,10 @@ const renderedRawContent = computed(() => {
 
     if (!html.trim()) return ''
 
+    if (!/<[a-z][\s\S]*>/i.test(html)) {
+      return DOMPurify.sanitize(md.render(html))
+    }
+
     // DOMPurify sanitize — 只允许安全标签
     return DOMPurify.sanitize(html, {
       ALLOWED_TAGS: [

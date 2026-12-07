@@ -115,6 +115,9 @@ const renderedRawContent = computed(() => {
     }
     if (!html) html = raw.summary || raw.description || ''
     if (!html.trim()) return ''
+    if (!/<[a-z][\s\S]*>/i.test(html)) {
+      return DOMPurify.sanitize(md.render(html))
+    }
     return DOMPurify.sanitize(html, {
       ALLOWED_TAGS: [
         'p', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',

@@ -111,14 +111,30 @@ function getTranslator(lang, onProgress) {
   return translatorPool.get(lang)
 }
 
+function extractSourceText(el) {
+  if (!el) return ''
+  if (!el.querySelector?.('.zh-tr')) return (el.innerText || el.textContent || '').trim()
+  const clone = el.cloneNode(true)
+  clone.querySelectorAll('.zh-tr').forEach((n) => n.remove())
+  return (clone.textContent || '').trim()
+}
+
 function collectBlocks(root) {
-  return Array.from(root.querySelectorAll(BLOCK_SELECTOR)).filter((el) => {
+  if (!root) return []
+  const blocks = Array.from(root.querySelectorAll(BLOCK_SELECTOR)).filter((el) => {
     if (el.parentElement?.closest(SKIP_SELECTOR) || el.matches('.zh-tr')) return false
     if (el.querySelector(BLOCK_SELECTOR)) return false // 只取叶子块，避免容器与子段重复翻译
-    const text = (el.innerText || '').trim()
+    const text = extractSourceText(el)
     if (text.length < 2 || !/\p{L}/u.test(text) || /^https?:\/\/\S+$/i.test(text)) return false
     return !isMostlyChinese(text)
   })
+  if (blocks.length > 0) return blocks
+  // 兜底：部分 RSS 摘要为无 <p>/<div> 包裹的纯文本或内联 HTML，直接翻译根容器
+  const rootText = extractSourceText(root)
+  if (rootText.length >= 2 && /\p{L}/u.test(rootText) && !/^https?:\/\/\S+$/i.test(rootText) && !isMostlyChinese(rootText)) {
+    return [root]
+  }
+  return []
 }
 
 function pickNextBlock(remaining) {
@@ -199,13 +215,18 @@ export function useBodyTranslation({ containerRef, html, title, itemKey, disable
     const root = unref(containerRef)
     const titleText = (title?.() || '').trim()
     const htmlText = html?.() || ''
-    if (!root || (!htmlText && !titleText)) {
+    if (!htmlText && !titleText) {
+      status.value = 'idle'
+      return
+    }
+    if (htmlText && !root) {
       status.value = 'idle'
       return
     }
 
     status.value = 'detecting'
-    const lang = await detectLanguage(`${titleText}\n${(root.innerText || '').slice(0, 1500)}`)
+    const bodySample = root ? extractSourceText(root).slice(0, 1500) : ''
+    const lang = await detectLanguage(`${titleText}\n${bodySample}`)
     if (gen !== generation) return
     sourceLang.value = lang
     if (lang === 'und' || lang.startsWith('zh')) {
@@ -245,7 +266,7 @@ export function useBodyTranslation({ containerRef, html, title, itemKey, disable
         .catch(() => {})
     }
 
-    const remaining = collectBlocks(root)
+    const remaining = root ? collectBlocks(root) : []
     total.value = remaining.length
     while (remaining.length > 0) {
       if (gen !== generation) return
@@ -254,7 +275,11 @@ export function useBodyTranslation({ containerRef, html, title, itemKey, disable
         done.value++
         continue
       }
-      const text = (el.innerText || '').trim()
+      const text = extractSourceText(el)
+      if (!text) {
+        done.value++
+        continue
+      }
       try {
         const zh = await translateText(text, lang)
         if (gen !== generation) return
