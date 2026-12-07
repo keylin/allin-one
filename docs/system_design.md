@@ -232,6 +232,7 @@ prompt_templates、system_settings：独立表
 | `updated_at` | DATETIME | 是 | （ORM 端） |  |
 
 - 唯一约束 `uq_source_external`: (source_id, external_id)
+- 索引 `ix_content_author_trgm`: (author)
 - 索引 `ix_content_body_trgm`: (body)
 - 索引 `ix_content_capture_id`: (capture_id)
 - 索引 `ix_content_collected_at`: (collected_at)
@@ -243,6 +244,7 @@ prompt_templates、system_settings：独立表
 - 索引 `ix_content_title_hash`: (title_hash)
 - 索引 `ix_content_title_trgm`: (title)
 - 索引 `ix_content_url`: (url)
+- 索引 `ix_content_url_trgm`: (url)
 - 唯一索引 `uq_content_film_external`: (external_id) WHERE kind = 'film'
 
 #### data_points
@@ -330,6 +332,7 @@ prompt_templates、system_settings：独立表
 
 - 索引 `ix_item_states_favorited_at`: (favorited_at)
 - 索引 `ix_item_states_lead_at`: (lead_at)
+- 索引 `ix_item_states_note_trgm`: (note)
 - 索引 `ix_item_states_status`: (status)
 
 #### platform_credentials

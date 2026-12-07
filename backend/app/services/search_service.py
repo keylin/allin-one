@@ -13,8 +13,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, exists, not_, or_
-from sqlalchemy.orm import Query, Session, aliased
+from sqlalchemy import and_, exists, func, not_, or_, select, union
+from sqlalchemy.orm import Query, Session, aliased, defer
 
 from app.models.content import ContentItem, ItemEvent, ItemLink, ItemState, SourceConfig
 from app.models.kinds import KINDS, ContentKind
@@ -79,7 +79,13 @@ def _field_clause(field: str, like_pattern: str):
 
 
 def build_keyword_clause(keyword: str, kinds: list[str] | None = None):
-    """根据目标 kind 集合在 `kinds.py` 中声明的 `search_fields` + 事件文字构造 SQL OR 条件"""
+    """根据目标 kind 集合在 `kinds.py` 中声明的 `search_fields` + 事件/状态文字构造 ID 半连接条件。
+
+    采用多分支 `UNION` 半连接（而非顶层跨表 `OR EXISTS` + 全表 JSONB 展开）：
+      1. `content_items` 常规文本列分支可直接命中 `gin_trgm_ops` `BitmapOr` 索引；
+      2. `raw.*` JSONB 字段严格限定在声明它的 `kind`（如 `film`）内，避免对 `post/doc` 的大体积 `raw_data` 做 TOAST 解压；
+      3. `item_states.note` 与 `item_events.text/note` 各自独立命中 `gin_trgm_ops` 索引。
+    """
     kw = (keyword or "").strip()
     if not kw:
         return None
@@ -90,27 +96,70 @@ def build_keyword_clause(keyword: str, kinds: list[str] | None = None):
         if kinds
         else list(KINDS.values())
     )
-    distinct_fields: set[str] = set()
+    target_kinds = sorted({spec.kind.value for spec in target_specs})
+
+    field_to_kinds: dict[str, set[str]] = {}
     for spec in target_specs:
-        distinct_fields.update(spec.search_fields)
+        for f in spec.search_fields:
+            field_to_kinds.setdefault(f, set()).add(spec.kind.value)
 
-    clauses = []
-    for f in sorted(distinct_fields):
+    direct_clauses = []
+    raw_by_kinds: dict[tuple[str, ...], list] = {}
+    for f in sorted(field_to_kinds):
         c = _field_clause(f, like_pattern)
-        if c is not None:
-            clauses.append(c)
+        if c is None:
+            continue
+        if f.startswith("raw."):
+            k_key = tuple(sorted(field_to_kinds[f]))
+            raw_by_kinds.setdefault(k_key, []).append(c)
+        else:
+            direct_clauses.append(c)
 
-    # 所有领域统一覆盖我的笔记状态与事件文字（D25）
-    clauses.append(
-        exists().where(
+    branches = []
+    if direct_clauses:
+        stmt = select(ContentItem.id.label("cid")).where(or_(*direct_clauses))
+        if kinds and target_kinds:
+            stmt = stmt.where(ContentItem.kind.in_(target_kinds))
+        branches.append(stmt)
+
+    for k_tuple, r_clauses in raw_by_kinds.items():
+        branches.append(
+            select(ContentItem.id.label("cid")).where(
+                and_(
+                    ContentItem.kind.in_(list(k_tuple)),
+                    or_(*r_clauses),
+                )
+            )
+        )
+
+    # 所有领域统一覆盖我的笔记状态与未被 retract 的事件文字（D25）
+    branches.append(
+        select(ItemState.content_id.label("cid")).where(
+            ItemState.note.ilike(like_pattern)
+        )
+    )
+
+    retract_ev = aliased(ItemEvent)
+    branches.append(
+        select(ItemEvent.content_id.label("cid")).where(
             and_(
-                ItemState.content_id == ContentItem.id,
-                ItemState.note.ilike(like_pattern),
+                ItemEvent.type != "retract",
+                ~exists().where(
+                    and_(
+                        retract_ev.target_id == ItemEvent.id,
+                        retract_ev.type == "retract",
+                    )
+                ),
+                or_(
+                    ItemEvent.text.ilike(like_pattern),
+                    ItemEvent.note.ilike(like_pattern),
+                ),
             )
         )
     )
-    clauses.append(event_text_match_clause(like_pattern))
-    return or_(*clauses)
+
+    matched_ids = union(*branches).subquery()
+    return ContentItem.id.in_(select(matched_ids.c.cid))
 
 
 def apply_search_filter(
@@ -202,13 +251,23 @@ def search_items(
         hide_promoted_post=(valid_kinds != [ContentKind.POST.value]),
     )
 
-    total = query.count()
-    rows = (
-        query.order_by(ContentItem.collected_at.desc(), ContentItem.id.desc())
+    ranked_rows = (
+        query.options(defer(ContentItem.raw_data), defer(ContentItem.analysis_result))
+        .add_columns(func.count(ContentItem.id).over().label("_total"))
+        .order_by(ContentItem.collected_at.desc(), ContentItem.id.desc())
         .offset(offset)
         .limit(limit)
         .all()
     )
+    if ranked_rows:
+        total = int(ranked_rows[0][1] or 0)
+        rows = [r[0] for r in ranked_rows]
+    elif offset == 0:
+        total = 0
+        rows = []
+    else:
+        total = int(query.with_entities(func.count(ContentItem.id)).scalar() or 0)
+        rows = []
 
     item_ids = [r.id for r in rows]
     source_ids = list({r.source_id for r in rows if r.source_id})
@@ -265,11 +324,26 @@ def search_items(
                     }
                 )
 
+    empty_body_ids = [r.id for r in rows if not r.body]
+    raw_map = (
+        dict(
+            db.query(ContentItem.id, ContentItem.raw_data)
+            .filter(ContentItem.id.in_(empty_body_ids))
+            .all()
+        )
+        if empty_body_ids
+        else {}
+    )
+
     items_out = []
     for item in rows:
         st = state_map.get(item.id)
-        raw = item.raw_data if isinstance(item.raw_data, dict) else {}
-        body_snippet = _snippet(item.body or raw.get("overview") or raw.get("summary"), kw)
+        if item.body:
+            body_snippet = _snippet(item.body, kw)
+        else:
+            raw = raw_map.get(item.id)
+            raw_dict = raw if isinstance(raw, dict) else {}
+            body_snippet = _snippet(raw_dict.get("overview") or raw_dict.get("summary"), kw)
         items_out.append(
             {
                 "id": item.id,

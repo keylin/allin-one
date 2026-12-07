@@ -250,6 +250,18 @@ class ContentItem(Base):
             postgresql_using="gin",
             postgresql_ops={"body": "gin_trgm_ops"},
         ),
+        Index(
+            "ix_content_author_trgm",
+            "author",
+            postgresql_using="gin",
+            postgresql_ops={"author": "gin_trgm_ops"},
+        ),
+        Index(
+            "ix_content_url_trgm",
+            "url",
+            postgresql_using="gin",
+            postgresql_ops={"url": "gin_trgm_ops"},
+        ),
     )
 
 
@@ -332,6 +344,12 @@ class ItemState(Base):
         Index("ix_item_states_status", "status"),
         Index("ix_item_states_favorited_at", "favorited_at"),
         Index("ix_item_states_lead_at", "lead_at"),
+        Index(
+            "ix_item_states_note_trgm",
+            "note",
+            postgresql_using="gin",
+            postgresql_ops={"note": "gin_trgm_ops"},
+        ),
     )
 
 

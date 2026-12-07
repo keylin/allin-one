@@ -156,6 +156,22 @@ def upgrade() -> None:
         postgresql_using="gin",
         postgresql_ops={"body": "gin_trgm_ops"},
     )
+    op.create_index(
+        "ix_content_author_trgm",
+        "content_items",
+        ["author"],
+        unique=False,
+        postgresql_using="gin",
+        postgresql_ops={"author": "gin_trgm_ops"},
+    )
+    op.create_index(
+        "ix_content_url_trgm",
+        "content_items",
+        ["url"],
+        unique=False,
+        postgresql_using="gin",
+        postgresql_ops={"url": "gin_trgm_ops"},
+    )
 
     op.create_table(
         "assets",
@@ -201,6 +217,14 @@ def upgrade() -> None:
     op.create_index("ix_item_states_status", "item_states", ["status"], unique=False)
     op.create_index("ix_item_states_favorited_at", "item_states", ["favorited_at"], unique=False)
     op.create_index("ix_item_states_lead_at", "item_states", ["lead_at"], unique=False)
+    op.create_index(
+        "ix_item_states_note_trgm",
+        "item_states",
+        ["note"],
+        unique=False,
+        postgresql_using="gin",
+        postgresql_ops={"note": "gin_trgm_ops"},
+    )
 
     op.create_table(
         "item_events",

@@ -208,7 +208,7 @@ def import_library_markdown(body: LibraryImportRequest, db: Session = Depends(ge
     now = utcnow()
 
     for idx, entry in enumerate(batch):
-        target_kind = (entry.kind or ContentKind.DOC.value).strip()
+        target_kind = (entry.kind or body.kind or ContentKind.DOC.value).strip()
         kspec = get_kind_spec(target_kind)
         if not kspec or target_kind not in KINDS:
             return error_response(400, f"第 {idx + 1} 条: 未知的 kind='{target_kind}'")
