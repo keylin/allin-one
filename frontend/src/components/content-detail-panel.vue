@@ -29,39 +29,6 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
 
 const md = new MarkdownIt({ html: true, linkify: true, typographer: true, breaks: true })
 
-const availableTabs = computed(() => {
-  const tabs = []
-  if (content.value?.body || embeddableVideoUrl.value || landedVideoAsset.value) {
-    tabs.push({ id: 'read', label: '阅读' })
-  }
-  if (content.value?.body) {
-    tabs.push({ id: 'processed_data', label: '正文数据' })
-  }
-  if (content.value?.analysis_result) {
-    tabs.push({ id: 'analysis_data', label: '分析数据' })
-  }
-  if (content.value?.raw_data) {
-    tabs.push({ id: 'raw_data', label: '原始数据' })
-  }
-  return tabs
-})
-
-watch(() => props.contentId, async (newId) => {
-  if (newId) {
-    await loadContent()
-    activeTab.value = 'read'
-    // 智能选择默认 Tab
-    if (content.value) {
-      if (content.value.body || embeddableVideoUrl.value || landedVideoAsset.value) activeTab.value = 'read'
-      else if (content.value.analysis_result) activeTab.value = 'analysis_data'
-      else if (content.value.raw_data) activeTab.value = 'raw_data'
-      else activeTab.value = 'read'
-    }
-  } else {
-    content.value = null
-  }
-}, { immediate: true })
-
 async function loadContent() {
   if (!props.contentId) return
   loading.value = true
@@ -219,6 +186,49 @@ const renderedRawContent = computed(() => {
 
 const hasRawContent = computed(() => renderedRawContent.value.length > 0)
 
+const displayedBodyHtml = computed(() => renderedContent.value || renderedRawContent.value)
+
+const fileImages = computed(() => {
+  if (content.value?.kind !== 'file') return []
+  return (content.value.assets || []).filter(a => (a.mime || '').startsWith('image/') && a.url)
+})
+
+const hasReadView = computed(() =>
+  Boolean(displayedBodyHtml.value || fileImages.value.length || embeddableVideoUrl.value || landedVideoAsset.value)
+)
+
+const availableTabs = computed(() => {
+  const tabs = []
+  if (hasReadView.value) {
+    tabs.push({ id: 'read', label: '阅读' })
+  }
+  if (content.value?.body) {
+    tabs.push({ id: 'processed_data', label: '正文数据' })
+  }
+  if (content.value?.analysis_result) {
+    tabs.push({ id: 'analysis_data', label: '分析数据' })
+  }
+  if (content.value?.raw_data) {
+    tabs.push({ id: 'raw_data', label: '原始数据' })
+  }
+  return tabs
+})
+
+watch(() => props.contentId, async (newId) => {
+  if (newId) {
+    await loadContent()
+    activeTab.value = 'read'
+    if (content.value) {
+      if (hasReadView.value) activeTab.value = 'read'
+      else if (content.value.analysis_result) activeTab.value = 'analysis_data'
+      else if (content.value.raw_data) activeTab.value = 'raw_data'
+      else activeTab.value = 'read'
+    }
+  } else {
+    content.value = null
+  }
+}, { immediate: true })
+
 // Dedup info
 const hasDedupInfo = computed(() => {
   if (!content.value) return false
@@ -263,7 +273,7 @@ function formatTime(t) {
 const bodyRef = ref(null)
 const tr = useBodyTranslation({
   containerRef: bodyRef,
-  html: () => (activeTab.value === 'read' ? renderedContent.value : ''),
+  html: () => (activeTab.value === 'read' ? displayedBodyHtml.value : ''),
   title: () => content.value?.title || '',
   itemKey: () => content.value?.id || '',
 })
@@ -408,8 +418,19 @@ defineExpose({ content })
           </div>
         </div>
 
-        <!-- Processed Content -->
-        <div v-if="renderedContent" ref="bodyRef" class="prose prose-sm max-w-none markdown-content text-slate-700" :class="{ 'zh-tr-hidden': !tr.showTranslation }" v-html="renderedContent"></div>
+        <!-- File Images -->
+        <div v-if="fileImages.length" class="space-y-3">
+          <img
+            v-for="a in fileImages"
+            :key="a.id"
+            :src="a.url"
+            :alt="content.title || a.filename || ''"
+            class="block max-w-full max-h-[65vh] mx-auto rounded-xl border border-slate-100"
+          />
+        </div>
+
+        <!-- Body Content (processed or raw RSS fallback) -->
+        <div v-if="displayedBodyHtml" ref="bodyRef" class="prose prose-sm max-w-none markdown-content text-slate-700" :class="{ 'zh-tr-hidden': !tr.showTranslation }" v-html="displayedBodyHtml"></div>
       </div>
 
       <!-- Tab Content: Processed Data -->

@@ -447,7 +447,7 @@ def _derive_card_media_info(assets_list: list[dict], item: ContentItem) -> tuple
         ctype = "text"
 
     cover_url = None
-    for preferred_role in ("cover", "poster", "inline"):
+    for preferred_role in ("cover", "poster", "inline", "file", "primary", "enclosure", "attachment"):
         hit = next(
             (
                 a
@@ -461,6 +461,13 @@ def _derive_card_media_info(assets_list: list[dict], item: ContentItem) -> tuple
         if hit:
             cover_url = hit["url"]
             break
+    if not cover_url:
+        any_img = next(
+            (a for a in assets_list if (a.get("mime") or "").startswith("image/") and a.get("url")),
+            None,
+        )
+        if any_img:
+            cover_url = any_img["url"]
     if not cover_url and isinstance(item.raw_data, dict):
         cover_url = item.raw_data.get("cover_url") or item.raw_data.get("pic")
 
@@ -800,6 +807,7 @@ def list_content(
     has_video: bool | None = Query(None),
     has_audio: bool | None = Query(None),
     has_image: bool | None = Query(None),
+    promoted_or_doc: bool | None = Query(None, description="仅匹配 doc 条目或已晋升为 doc 的源条目"),
     q: str | None = Query(None, max_length=200),
     search: str | None = Query(None, max_length=200),
     is_favorited: bool | None = Query(None),
@@ -905,13 +913,24 @@ def list_content(
         query = query.filter(_asset_mime_filter("audio/", has_audio))
     if has_image is not None:
         query = query.filter(_asset_mime_filter("image/", has_image))
+    if promoted_or_doc:
+        p_doc = aliased(ContentItem)
+        has_promoted = exists().where(
+            and_(
+                ItemLink.to_id == ContentItem.id,
+                ItemLink.rel == "derived_from",
+                p_doc.id == ItemLink.from_id,
+                p_doc.kind == ContentKind.DOC.value,
+            )
+        )
+        query = query.filter(or_(ContentItem.kind == ContentKind.DOC.value, has_promoted))
 
     if kw:
         query = apply_search_filter(
             query,
             kw,
             kinds=selected_kinds,
-            hide_promoted_post=(selected_kinds != [ContentKind.POST.value]),
+            hide_promoted_post=(selected_kinds != [ContentKind.POST.value] and not is_favorited),
         )
 
     if is_favorited is not None:

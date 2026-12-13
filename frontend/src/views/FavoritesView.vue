@@ -93,6 +93,12 @@ function hasImage(item) {
 function hasThumbnail(item) {
   return !!item.cover_url
 }
+// 图片卡片预览地址：优先封面，其次第一张图片资源（收藏提升出的 file 条目没有封面字段）
+function imagePreviewUrl(item) {
+  if (item.cover_url) return item.cover_url
+  const img = item.assets?.find(a => (a.mime || '').startsWith('image/') && a.url)
+  return img?.url || ''
+}
 function getVideoInfo(item) {
   const videoAsset = item.assets?.find(a => (a.mime || '').startsWith('video/')) || {}
   return {
@@ -122,7 +128,7 @@ async function fetchTabCounts() {
       listContent({ ...base, has_video: true }),
       listContent({ ...base, has_audio: true }),
       listContent({ ...base, has_image: true }),
-      listContent({ ...base, kind: 'doc' }),
+      listContent({ ...base, promoted_or_doc: true }),
       listContent({ ...base, has_video: false, has_audio: false, has_image: false }),
     ])
     tabCounts.value = {
@@ -158,6 +164,14 @@ const showBatchUnfavoriteDialog = ref(false)
 // --- 详情弹层 ---
 const modalVisible = ref(false)
 const selectedId = ref(null)
+
+const selectedItem = computed(() => items.value.find(i => i.id === selectedId.value) || null)
+// 已晋升的文章在弹层内直接展示落地后的 doc 版本（全文 + 本地图片），不离开收藏页
+const modalContentId = computed(() => {
+  const it = selectedItem.value
+  return it ? String(it.promoted_doc_id || it.id) : String(selectedId.value || '')
+})
+const modalFavorited = computed(() => (selectedItem.value ? !!selectedItem.value.is_favorited : null))
 
 const currentItemIndex = computed(() => {
   if (!selectedId.value) return -1
@@ -229,7 +243,7 @@ async function fetchItems(reset = false) {
     if (activeMediaType.value === 'video') params.has_video = true
     if (activeMediaType.value === 'audio') params.has_audio = true
     if (activeMediaType.value === 'image') params.has_image = true
-    if (activeMediaType.value === 'doc') params.kind = 'doc'
+    if (activeMediaType.value === 'doc') params.promoted_or_doc = true
     if (activeMediaType.value === 'article') { params.has_video = false; params.has_audio = false; params.has_image = false }
     if (filterSourceId.value) params.source_id = filterSourceId.value
     if (!reset && items.value.length > 0) {
@@ -294,7 +308,7 @@ async function handleFavorite(id) {
           if (hasVideo(removedItem) && tabCounts.value.video != null) tabCounts.value.video = Math.max(0, tabCounts.value.video - 1)
           if (hasAudio(removedItem) && tabCounts.value.audio != null) tabCounts.value.audio = Math.max(0, tabCounts.value.audio - 1)
           if (hasImage(removedItem) && tabCounts.value.image != null) tabCounts.value.image = Math.max(0, tabCounts.value.image - 1)
-          if (removedItem.kind === 'doc' && tabCounts.value.doc != null) tabCounts.value.doc = Math.max(0, tabCounts.value.doc - 1)
+          if ((removedItem.kind === 'doc' || removedItem.promoted_doc_id) && tabCounts.value.doc != null) tabCounts.value.doc = Math.max(0, tabCounts.value.doc - 1)
           if (!hasVideo(removedItem) && !hasAudio(removedItem) && !hasImage(removedItem) && tabCounts.value.article != null) tabCounts.value.article = Math.max(0, tabCounts.value.article - 1)
         }
         items.value = items.value.filter(i => i.id !== id)
@@ -358,16 +372,11 @@ async function handleBatchRead() {
   toast.success('已标记为已读')
 }
 
-// --- 详情弹层（已晋升文库的文章直接跳转到文库条目，D28） ---
+// --- 详情弹层（始终在收藏页内打开；已晋升条目展示其 doc 版本） ---
 function selectItem(item) {
-  if (item.promoted_doc_id) {
-    incrementView(item.promoted_doc_id).catch(() => {})
-    router.push({ path: '/library', query: { id: item.promoted_doc_id } })
-    return
-  }
   selectedId.value = item.id
   modalVisible.value = true
-  incrementView(item.id).catch(() => {})
+  incrementView(item.promoted_doc_id || item.id).catch(() => {})
 }
 function closeModal() {
   modalVisible.value = false
@@ -375,15 +384,17 @@ function closeModal() {
 function goToPrev() {
   const idx = currentItemIndex.value
   if (idx > 0) {
-    selectedId.value = items.value[idx - 1].id
-    incrementView(items.value[idx - 1].id).catch(() => {})
+    const it = items.value[idx - 1]
+    selectedId.value = it.id
+    incrementView(it.promoted_doc_id || it.id).catch(() => {})
   }
 }
 function goToNext() {
   const idx = currentItemIndex.value
   if (idx < items.value.length - 1) {
-    selectedId.value = items.value[idx + 1].id
-    incrementView(items.value[idx + 1].id).catch(() => {})
+    const it = items.value[idx + 1]
+    selectedId.value = it.id
+    incrementView(it.promoted_doc_id || it.id).catch(() => {})
     if (idx + 1 >= items.value.length - 3 && hasMore.value) loadMore()
   }
 }
@@ -726,6 +737,27 @@ onUnmounted(() => {
                 </div>
               </template>
 
+              <!-- ════ 图片卡片（收藏的图片文件） ════ -->
+              <template v-else-if="item.kind === 'file' && imagePreviewUrl(item)">
+                <div class="aspect-[4/3] bg-slate-100 relative overflow-hidden">
+                  <img
+                    :src="imagePreviewUrl(item)"
+                    class="absolute inset-0 w-full h-full object-cover md:transition-transform md:duration-500 md:group-hover:scale-105"
+                    loading="lazy"
+                    @error="$event.target.style.display='none'"
+                  />
+                </div>
+                <div class="p-3">
+                  <h4 class="text-[13px] font-semibold text-slate-800 line-clamp-2 leading-snug mb-2">
+                    {{ item.title || '图片' }}
+                  </h4>
+                  <div class="flex items-center justify-between text-[11px] text-slate-400">
+                    <span class="truncate max-w-[120px] text-slate-500 font-medium">{{ item.source_name || '图片' }}</span>
+                    <span v-if="item.favorited_at" class="shrink-0 whitespace-nowrap">{{ formatTimeShort(item.favorited_at) }}</span>
+                  </div>
+                </div>
+              </template>
+
               <!-- ════ 文章卡片（自适应高度） ════ -->
               <template v-else>
                 <div class="flex flex-col">
@@ -736,7 +768,7 @@ onUnmounted(() => {
                       <span v-if="item.source_name && (item.published_at || item.collected_at)" class="text-slate-200 shrink-0">&middot;</span>
                       <span class="shrink-0 whitespace-nowrap">{{ formatTimeShort(item.published_at || item.collected_at) }}</span>
                     </div>
-                    <span v-if="item.kind === 'doc'" class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-600 shrink-0">文稿</span>
+                    <span v-if="item.kind === 'doc' || item.promoted_doc_id" class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-600 shrink-0">文稿</span>
                   </div>
 
                   <!-- 中部：标题 + 摘要 -->
@@ -856,7 +888,8 @@ onUnmounted(() => {
     <!-- 详情弹层 -->
     <ContentDetailModal
       :visible="modalVisible"
-      :content-id="String(selectedId || '')"
+      :content-id="modalContentId"
+      :favorited="modalFavorited"
       :has-prev="hasPrev"
       :has-next="hasNext"
       :current-index="currentItemIndex"
@@ -864,7 +897,7 @@ onUnmounted(() => {
       @close="closeModal"
       @prev="goToPrev"
       @next="goToNext"
-      @favorite="handleFavorite"
+      @favorite="() => handleFavorite(selectedId)"
     />
   </div>
 </template>

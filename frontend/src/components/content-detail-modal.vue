@@ -25,6 +25,8 @@ const props = defineProps({
   hasNext: { type: Boolean, default: false },
   currentIndex: { type: Number, default: -1 },
   totalCount: { type: Number, default: 0 },
+  // 父组件接管收藏态（如收藏页打开晋升后的 doc，收藏态在原 post 上）；null 表示读取条目自身
+  favorited: { type: Boolean, default: null },
 })
 
 const emit = defineEmits(['close', 'favorite', 'note', 'prev', 'next'])
@@ -42,6 +44,8 @@ useDoubleTapClose(modalScrollRef, { onClose: () => emit('close') })
 const content = ref(null)
 const loading = ref(false)
 const transitioning = ref(false)
+const videoPlayerFailed = ref(false)
+const contentViewMode = ref('best') // 'best' | 'processed' | 'raw'
 
 // --- Chat composable ---
 const {
@@ -306,8 +310,6 @@ const downloadedVideo = computed(() => {
 })
 
 // 本地播放失败时回退到嵌入播放
-const videoPlayerFailed = ref(false)
-
 function onVideoPlayerError() {
   videoPlayerFailed.value = true
   const isCodecError = videoPlayerRef.value?.errorType === 'codec'
@@ -342,8 +344,6 @@ const embeddableVideoUrl = computed(() => {
   if (videoAsset) return videoAsset.source_url
   return null
 })
-
-const contentViewMode = ref('best') // 'best' | 'processed' | 'raw'
 
 // 当前展示的正文 HTML
 const displayedBodyHtml = computed(() => {
@@ -382,10 +382,20 @@ function toggleContentView() {
   }
 }
 
+const isFavorited = computed(() =>
+  props.favorited !== null ? props.favorited : !!content.value?.is_favorited,
+)
+
+// 独立文件条目（如收藏提升出的图片）没有正文，直接展示图片资源本身
+const fileImages = computed(() => {
+  if (content.value?.kind !== 'file') return []
+  return (content.value.assets || []).filter(a => (a.mime || '').startsWith('image/') && a.url)
+})
+
 function handleFavorite() {
   if (!props.contentId) return
   emit('favorite', props.contentId)
-  if (content.value) content.value.is_favorited = !content.value.is_favorited
+  if (props.favorited === null && content.value) content.value.is_favorited = !content.value.is_favorited
 }
 
 async function handleToggleLead() {
@@ -505,6 +515,17 @@ function formatTime(t) {
               :playback-position="savedPlaybackPos"
             />
 
+            <!-- 独立图片文件 -->
+            <div v-if="fileImages.length" class="space-y-3" @dblclick="handleContentDblClick">
+              <img
+                v-for="a in fileImages"
+                :key="a.id"
+                :src="a.url"
+                :alt="content.title || a.filename || ''"
+                class="block max-w-full max-h-[70vh] mx-auto rounded-xl border border-slate-100 cursor-zoom-in"
+              />
+            </div>
+
             <!-- the-one 研判回流结论 -->
             <JudgmentBadge v-if="content.latest_judgment" :judgment="content.latest_judgment" variant="callout" />
 
@@ -605,10 +626,10 @@ function formatTime(t) {
             <button
               v-if="content"
               class="px-2.5 md:px-4 py-1.5 md:py-2 text-xs md:text-sm font-medium rounded-lg transition-colors"
-              :class="content.is_favorited ? 'text-amber-600 hover:bg-amber-50' : 'text-slate-500 hover:bg-slate-100'"
+              :class="isFavorited ? 'text-amber-600 hover:bg-amber-50' : 'text-slate-500 hover:bg-slate-100'"
               @click="handleFavorite"
             >
-              {{ content.is_favorited ? '取消收藏' : '收藏' }}
+              {{ isFavorited ? '取消收藏' : '收藏' }}
             </button>
             <TranslateToggle v-if="content" :tr="tr" />
           </div>

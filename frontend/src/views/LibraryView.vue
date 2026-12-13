@@ -105,8 +105,8 @@ const currentModalIndex = computed(() => items.value.findIndex(x => x.id === det
 const globalModalIndex = computed(() =>
   currentModalIndex.value >= 0 ? (page.value - 1) * pageSize + currentModalIndex.value : 0
 )
-const modalHasPrev = computed(() => globalModalIndex.value > 0)
-const modalHasNext = computed(() => total.value > 0 && globalModalIndex.value < total.value - 1)
+const modalHasPrev = computed(() => currentModalIndex.value >= 0 && globalModalIndex.value > 0)
+const modalHasNext = computed(() => currentModalIndex.value >= 0 && globalModalIndex.value < total.value - 1)
 
 async function handleModalPrev() {
   const idx = currentModalIndex.value
@@ -435,7 +435,7 @@ onMounted(fetchDocs)
       :visible="detailVisible"
       :content-id="detailId"
       :current-index="globalModalIndex"
-      :total-count="total"
+      :total-count="currentModalIndex >= 0 ? total : 0"
       :has-prev="modalHasPrev"
       :has-next="modalHasNext"
       @prev="handleModalPrev"
