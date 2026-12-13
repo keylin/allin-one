@@ -66,6 +66,7 @@ cmd_backup() {
   restic backup \
     --tag "$TAG" --tag daily \
     --exclude "$PROD_DIR/data/logs" \
+    --exclude "$PROD_DIR/data/export" \
     "$dump" \
     "$PROD_DIR/data" \
     "$PROD_DIR/.env" \

@@ -55,7 +55,8 @@ def main() -> int:
     parser.add_argument("--v1-db-url", required=True, help="只读 v1 快照库连接串")
     parser.add_argument("--v1-data-dir", required=True, help="只读 v1 data 目录（核对海报基数）")
     parser.add_argument("--expect-archive", type=int, default=0, help="期望已导入的 archive/ 文档篇数（0=跳过）")
-    parser.add_argument("--expect-apple-notes", type=int, default=0, help="期望已导入的 Apple Notes 备忘篇数（0=跳过）")
+    parser.add_argument("--expect-apple-notes", type=int, default=0, help="期望已导入的 journal/ 历史备忘条数（0=跳过）")
+    parser.add_argument("--expect-assets-files", type=int, default=0, help="期望已导入的 _assets/ 独立文件数（0=跳过）")
     parser.add_argument("--content-refs-json", default="", help="可选：the-one 中扫描出的 content:<id> 列表 JSON 文件")
     parser.add_argument("--report-out", default="", help="输出对账 JSON 报告路径")
     args = parser.parse_args()
@@ -448,11 +449,27 @@ def main() -> int:
                 or 0
             )
             rep.record(
-                "5b. the-one journal/ Apple Notes -> 备忘(note, processed, 原始 created 时间戳) 完整",
+                "5b. the-one journal/ 历史笔记 -> 备忘(note, processed, 原始时间戳) 完整",
                 note_cnt == args.expect_apple_notes
                 and note_proc_cnt == args.expect_apple_notes
                 and historical_ts_cnt == args.expect_apple_notes,
                 f"expected={args.expect_apple_notes}, total={note_cnt}, processed={note_proc_cnt}, historical_ts={historical_ts_cnt}",
+            )
+
+        if args.expect_assets_files > 0:
+            af_cnt = (
+                db.execute(
+                    sa.text(
+                        "SELECT count(*) FROM content_items "
+                        "WHERE kind = 'file' AND raw_data->>'original_path' LIKE '_assets/%'"
+                    )
+                ).scalar()
+                or 0
+            )
+            rep.record(
+                "5c. the-one _assets/ -> 独立文件(file) 数量与原路径完整",
+                af_cnt == args.expect_assets_files,
+                f"expected={args.expect_assets_files}, actual={af_cnt}",
             )
 
         # ── 6. 真实数据量级下共享全文检索耗时基准（DM §8.6: 常用查询 < 1000ms） ──

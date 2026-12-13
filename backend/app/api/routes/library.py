@@ -338,7 +338,7 @@ def import_library_markdown(body: LibraryImportRequest, db: Session = Depends(ge
                     body_rewritten = body_rewritten.replace(needle, local_url)
 
         if landed_asset_ids:
-            item.body = body_rewritten
+            item.body = body_rewritten or None
 
         # 标签与备忘初始状态
         fm_tags = fm.get("tags")

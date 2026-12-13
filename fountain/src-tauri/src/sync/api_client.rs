@@ -1,7 +1,7 @@
-/// Client for the Allin-One backend — implements the three-step sync protocol:
-///   1. POST /api/{ebook|video}/sync/setup  → source_id (string UUID)
-///   2. GET  /api/{ebook|video}/sync/status → last_sync_at
-///   3. POST /api/{ebook|video}/sync        → upsert data
+/// Client for the Allin-One v2 backend — implements the unified three-step push sync protocol:
+///   1. POST /api/sync/setup?source_type=...  → source_id (string UUID)
+///   2. GET  /api/sync/push-status?source_id= → last_sync_at
+///   3. POST /api/sync/push                   → capture + upsert data
 use anyhow::{bail, Context, Result};
 use reqwest::header::HeaderValue;
 use serde_json::Value;
@@ -155,8 +155,8 @@ impl ApiClient {
         unreachable!()
     }
 
-    pub async fn ebook_setup(&self, source_type: &str) -> Result<String> {
-        let url = format!("{}/api/ebook/sync/setup", self.base_url);
+    pub async fn setup_source(&self, source_type: &str) -> Result<String> {
+        let url = format!("{}/api/sync/setup", self.base_url);
         let resp = self
             .client
             .post(&url)
@@ -164,10 +164,10 @@ impl ApiClient {
             .query(&[("source_type", source_type)])
             .send()
             .await
-            .context("ebook setup request failed")?;
+            .with_context(|| format!("sync setup request failed ({})", source_type))?;
 
         if !resp.status().is_success() {
-            bail!("ebook setup error: {}", resp.status());
+            bail!("sync setup error ({}): {}", source_type, resp.status());
         }
 
         let data: Value = resp.json().await?;
@@ -175,121 +175,65 @@ impl ApiClient {
             .as_str()
             .map(|s| s.to_string())
             .context("Missing source_id in setup response")
+    }
+
+    pub async fn push_status(&self, source_id: &str) -> Result<Option<String>> {
+        let url = format!("{}/api/sync/push-status", self.base_url);
+        let resp = self
+            .client
+            .get(&url)
+            .headers(self.auth_headers())
+            .query(&[("source_id", source_id)])
+            .send()
+            .await
+            .context("sync push-status request failed")?;
+
+        if !resp.status().is_success() {
+            bail!("sync push-status error: {}", resp.status());
+        }
+
+        let data: Value = resp.json().await?;
+        Ok(data["data"]["last_sync_at"].as_str().map(|s| s.to_string()))
+    }
+
+    pub async fn push_payload(&self, payload: Value) -> Result<Value> {
+        let url = format!("{}/api/sync/push", self.base_url);
+        self.post_with_retry(&url, &payload).await
+    }
+
+    pub async fn ebook_setup(&self, source_type: &str) -> Result<String> {
+        self.setup_source(source_type).await
     }
 
     pub async fn ebook_status(&self, source_id: &str) -> Result<Option<String>> {
-        let url = format!("{}/api/ebook/sync/status", self.base_url);
-        let resp = self
-            .client
-            .get(&url)
-            .headers(self.auth_headers())
-            .query(&[("source_id", source_id)])
-            .send()
-            .await
-            .context("ebook status request failed")?;
-
-        if !resp.status().is_success() {
-            bail!("ebook status error: {}", resp.status());
-        }
-
-        let data: Value = resp.json().await?;
-        Ok(data["data"]["last_sync_at"].as_str().map(|s| s.to_string()))
+        self.push_status(source_id).await
     }
 
     pub async fn ebook_sync(&self, payload: Value) -> Result<Value> {
-        let url = format!("{}/api/ebook/sync", self.base_url);
-        self.post_with_retry(&url, &payload).await
+        self.push_payload(payload).await
     }
 
     pub async fn video_setup(&self, source_type: &str) -> Result<String> {
-        let url = format!("{}/api/video/sync/setup", self.base_url);
-        let resp = self
-            .client
-            .post(&url)
-            .headers(self.auth_headers())
-            .query(&[("source_type", source_type)])
-            .send()
-            .await
-            .context("video setup request failed")?;
-
-        if !resp.status().is_success() {
-            bail!("video setup error: {}", resp.status());
-        }
-
-        let data: Value = resp.json().await?;
-        data["data"]["source_id"]
-            .as_str()
-            .map(|s| s.to_string())
-            .context("Missing source_id in setup response")
+        self.setup_source(source_type).await
     }
 
     pub async fn video_status(&self, source_id: &str) -> Result<Option<String>> {
-        let url = format!("{}/api/video/sync/status", self.base_url);
-        let resp = self
-            .client
-            .get(&url)
-            .headers(self.auth_headers())
-            .query(&[("source_id", source_id)])
-            .send()
-            .await
-            .context("video status request failed")?;
-
-        if !resp.status().is_success() {
-            bail!("video status error: {}", resp.status());
-        }
-
-        let data: Value = resp.json().await?;
-        Ok(data["data"]["last_sync_at"].as_str().map(|s| s.to_string()))
+        self.push_status(source_id).await
     }
 
     pub async fn video_sync(&self, payload: Value) -> Result<Value> {
-        let url = format!("{}/api/video/sync", self.base_url);
-        self.post_with_retry(&url, &payload).await
+        self.push_payload(payload).await
     }
 
     pub async fn bookmark_setup(&self, source_type: &str) -> Result<String> {
-        let url = format!("{}/api/bookmark/sync/setup", self.base_url);
-        let resp = self
-            .client
-            .post(&url)
-            .headers(self.auth_headers())
-            .query(&[("source_type", source_type)])
-            .send()
-            .await
-            .context("bookmark setup request failed")?;
-
-        if !resp.status().is_success() {
-            bail!("bookmark setup error: {}", resp.status());
-        }
-
-        let data: Value = resp.json().await?;
-        data["data"]["source_id"]
-            .as_str()
-            .map(|s| s.to_string())
-            .context("Missing source_id in bookmark setup response")
+        self.setup_source(source_type).await
     }
 
     pub async fn bookmark_status(&self, source_id: &str) -> Result<Option<String>> {
-        let url = format!("{}/api/bookmark/sync/status", self.base_url);
-        let resp = self
-            .client
-            .get(&url)
-            .headers(self.auth_headers())
-            .query(&[("source_id", source_id)])
-            .send()
-            .await
-            .context("bookmark status request failed")?;
-
-        if !resp.status().is_success() {
-            bail!("bookmark status error: {}", resp.status());
-        }
-
-        let data: Value = resp.json().await?;
-        Ok(data["data"]["last_sync_at"].as_str().map(|s| s.to_string()))
+        self.push_status(source_id).await
     }
 
     pub async fn bookmark_sync(&self, payload: Value) -> Result<Value> {
-        let url = format!("{}/api/bookmark/sync", self.base_url);
-        self.post_with_retry(&url, &payload).await
+        self.push_payload(payload).await
     }
 }
