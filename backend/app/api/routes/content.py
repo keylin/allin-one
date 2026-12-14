@@ -470,6 +470,12 @@ def _derive_card_media_info(assets_list: list[dict], item: ContentItem) -> tuple
             cover_url = any_img["url"]
     if not cover_url and isinstance(item.raw_data, dict):
         cover_url = item.raw_data.get("cover_url") or item.raw_data.get("pic")
+    if not cover_url and isinstance(item.raw_data, dict):
+        # RSS 采集的 image 型 enclosure（如 RSSHub YouTube 的 i.ytimg.com 封面）
+        for enc in item.raw_data.get("enclosures") or []:
+            if isinstance(enc, dict) and (enc.get("type") or "").lower().startswith("image/") and enc.get("href"):
+                cover_url = enc["href"]
+                break
 
     return ctype, bool(cover_url), cover_url
 
