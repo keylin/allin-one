@@ -1,4 +1,11 @@
 #!/bin/bash
+# ============================================================
+# ⚠️ 已废弃（2026-12-15）：本脚本走 allin@192.168.1.103:2222 通道，该入口已失效
+#    （2222 拒绝连接，22 端口 allin 用户 publickey 被拒），且功能已被 deploy-home-server.sh 覆盖：
+#      · 发版：在服务器上跑 ./deploy-home-server.sh [deploy|quick]（从笔记本触发：ssh home-server …）
+#      · 看日志：./deploy-home-server.sh logs [服务]
+#    保留仅作历史参考，勿用于生产。生产发版一律见 deploy-home-server.sh 与 _spec/base/60-运维.md §2。
+# ============================================================
 set -e
 
 REMOTE_HOST="${DEPLOY_HOST:-allin@192.168.1.103}"

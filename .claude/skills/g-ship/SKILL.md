@@ -1,7 +1,7 @@
 ---
 name: g-ship
 description: 发布上线 — 自动分析变更 → 选择部署策略 → 部署 → 验证
-argument-hint: [可选: build|quick|sync-db|sync-media|sync-all] (默认自动判断)
+argument-hint: [可选: deploy|quick|sync-db|sync-media|sync-all] (默认自动判断)
 model: sonnet
 ---
 
@@ -24,9 +24,9 @@ model: sonnet
 
 | 分类 | 文件匹配规则 | 含义 |
 |------|-------------|------|
-| 基础设施变更 | `Dockerfile`, `docker-compose*.yml`, `requirements.txt`, `package.json`, `package-lock.json` | 需要 build 模式 |
-| 后端代码变更 | `backend/**/*.py` (排除 alembic) | quick 模式可处理（已 bind mount） |
-| 前端代码变更 | `frontend/src/**` | quick 模式需本地编译 |
+| 基础设施变更 | `Dockerfile`, `docker-compose*.yml`, `requirements.txt`, `package.json`, `package-lock.json` | 需要 deploy 全量模式 |
+| 后端代码变更 | `backend/**/*.py` (排除 alembic) | quick 模式可处理（只读代码卷挂载 + recreate，不重建镜像） |
+| 前端代码变更 | `frontend/src/**` | 需 deploy 全量模式（前端产物打进镜像，quick 不重建 Vite 产物） |
 | 数据库迁移 | `backend/alembic/versions/*.py` 新增文件 | 部署脚本已自动执行 migration，但需提醒用户 |
 | 配置/文档 | `.claude/**`, `docs/**`, `scripts/**`, `*.md` | 不影响部署 |
 
@@ -34,15 +34,15 @@ model: sonnet
 
 根据分析结果自动选择:
 
-**build 模式**（需要重建镜像）:
+**deploy 全量模式**（`./deploy-home-server.sh`，重建镜像 + 跑迁移）:
 - `Dockerfile` 有变更
-- `docker-compose.remote.yml` 有变更
 - `requirements.txt` 有变更（Python 依赖变化）
-- `package.json` 有变更（前端依赖变化）
+- `package.json` 或 `frontend/src/**` 有变更（前端产物打进镜像）
+- `backend/alembic/versions/**` 新增迁移（quick 不执行迁移）
 
-**quick 模式**（快速部署，默认）:
-- 只有 `backend/app/**` 和/或 `frontend/src/**` 变更
-- 配置/文档/脚本变更
+**quick 模式**（`./deploy-home-server.sh quick`，增量部署，默认）:
+- 只有 `backend/app/**` 变更（经只读代码卷 + force-recreate 秒级生效）
+- 纯配置/文档/脚本变更（通常无需部署）
 
 **无需部署**:
 - 只有 `.claude/**`、`docs/**`、`*.md` 等非运行时文件变更
@@ -70,7 +70,7 @@ model: sonnet
 - 数据库迁移: {有/无，列出新增 migration}
 
 ### 部署策略
-- 模式: build / quick（原因: {为什么选这个模式}）
+- 模式: deploy 全量 / quick 增量（原因: {为什么选这个模式}）
 - 数据同步: 无 / {类型}
 ```
 
@@ -79,7 +79,7 @@ model: sonnet
 - 如果自动判断的模式有不确定性（如边界情况），在确认时说明并让用户选择
 
 #### 3. 执行部署
-- 运行 `./deploy-remote.sh [build|quick]`
+- 运行 `ssh home-server 'cd ~/workspace/the-one/allin-one && ./deploy-home-server.sh [deploy|quick]'`（发版脚本在服务器本机执行；生产 compose 是机器本地文件，quick 会自动确保代码卷挂载）
 - 如果有数据同步，在部署完成后执行 `scripts/migration/sync-data.sh [db|media|all]`
 
 #### 4. 部署验证
@@ -98,7 +98,7 @@ model: sonnet
 
 ### 变更概要
 - 涉及 commit: {数量}
-- 部署模式: build / quick
+- 部署模式: deploy 全量 / quick 增量
 - 版本标签: v{date}
 
 ### 部署结果

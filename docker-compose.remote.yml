@@ -1,3 +1,9 @@
+# 说明（2026-12-15）：本文件是**开发/模板 compose**（含 `./backend/app:/app/app:ro` 只读代码卷，
+#   供 env-setup / mcp-deploy 等 skill 与本地开发参考）。
+#   生产**不使用本文件**：家庭服务器用机器本地的 `/opt/allin-one/docker-compose.home-server.yml`
+#   （不在仓库、rsync 排除），其应用服务同样带代码只读卷；发版见 `deploy-home-server.sh`（deploy|quick）。
+#   旧的 `deploy-remote.sh` / `logs-remote.sh`（allin@:2222 通道）已废弃。
+#
 # 代理设置（httpx / OpenAI SDK / requests 自动识别）
 # PROXY_URL 从 .env 读取，留空则不走代理
 x-proxy-env: &proxy-env
