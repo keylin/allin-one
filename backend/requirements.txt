@@ -44,7 +44,9 @@ ebooklib>=0.18
 cryptography>=42.0.0
 
 # MCP Server
-fastmcp>=2.0.0
+# fastmcp 必须锁版本：>=2.0.0 无上界时 pip 会为满足 mcp<2 逐版本回溯 4.x（构建极慢）。
+# 3.4.7 是与 mcp v1 验证过的组合（见下）。升级须同步验证 mcp 兼容性。
+fastmcp==3.4.7
 # mcp_server.py 使用 mcp v1 内置 FastMCP（mcp.server.fastmcp）；mcp 2.x 已改名 MCPServer，
 # 迁移前锁定 v1（旧镜像验证过的组合: mcp 1.29.1 + fastmcp 3.4.7）
 mcp>=1.9,<2

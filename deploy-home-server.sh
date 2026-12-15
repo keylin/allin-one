@@ -7,9 +7,15 @@
 #
 # 用法:
 #   ./deploy-home-server.sh              # 同步 + 构建 + 重启 + 迁移 + 健康检查
+#   ./deploy-home-server.sh quick        # 增量：同步 + 重启应用容器（不重建镜像，见下）
 #   ./deploy-home-server.sh sync         # 只同步源码到生产目录，不构建
 #   ./deploy-home-server.sh status       # 查看容器状态
 #   ./deploy-home-server.sh logs [服务]  # 查看日志（默认 allin-one）
+#
+# quick 模式（增量部署）：后端代码经只读卷 ./backend/app:/app/app:ro 挂进四个应用容器，
+#   rsync 后 force-recreate 即载入新代码，跳过镜像构建/依赖安装/前端构建/迁移，秒级生效。
+#   仅适用于「纯后端代码、无 requirements/前端/数据库迁移变更」；其余一律走完整 deploy。
+#   前提：compose 已为应用服务配置代码卷挂载（缺挂载时 quick 会报错拒绝，避免静默无效部署）。
 #
 # 环境变量:
 #   DEPLOY_DIR       生产目录（默认 /opt/allin-one）。其中 docker-compose.home-server.yml
@@ -122,6 +128,21 @@ restart_services() {
     ok "容器已更新"
 }
 
+# ---- 增量重启（quick 模式）----
+# 四个共用 allin-one:home-server 镜像的应用容器；postgres/rsshub/browserless 是独立镜像，不受后端代码影响。
+APP_SERVICES="allin-one allin-worker-pipeline allin-worker-scheduled allin-mcp"
+
+quick_restart() {
+    # 守卫：compose 必须已配置代码卷挂载，否则 recreate 仍跑镜像里的旧代码（静默无效部署）
+    if ! grep -q "backend/app:/app/app:ro" "$DEPLOY_DIR/$COMPOSE_FILE"; then
+        err "compose 缺少 ./backend/app:/app/app:ro 代码卷挂载，quick 不可用。请先为应用服务加挂载，或改用完整 deploy。"
+        exit 1
+    fi
+    info "增量重启应用容器（代码经只读卷挂载，跳过镜像构建）..."
+    (cd "$DEPLOY_DIR" && $DC up -d --no-deps --force-recreate $APP_SERVICES)
+    ok "应用容器已更新"
+}
+
 wait_healthy() {
     info "等待 allin-one 健康..."
     local i status
@@ -179,6 +200,13 @@ case "${1:-}" in
     sync)
         sync_source
         ;;
+    quick)
+        sync_source
+        quick_restart
+        wait_healthy
+        verify_deploy
+        show_status
+        ;;
     status)
         show_status
         ;;
@@ -197,7 +225,7 @@ case "${1:-}" in
         show_status
         ;;
     *)
-        echo "用法: $0 [deploy|sync|status|logs [服务]]"
+        echo "用法: $0 [deploy|quick|sync|status|logs [服务]]"
         exit 1
         ;;
 esac
