@@ -1,3 +1,6 @@
+# 依赖区间声明。已知可用的完整锁版快照见 requirements.lock.txt（由生产镜像 pip freeze 导出）。
+# 改本文件后须重新全量构建验证并回写锁文件；新增包优先加上界，避免像 fastmcp 那样触发 pip 逐版本回溯。
+
 # Web Framework
 fastapi>=0.109.0
 uvicorn[standard]>=0.25.0
