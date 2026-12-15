@@ -36,6 +36,9 @@ HEALTH_URL="${HEALTH_URL:-http://192.168.1.103:8000/health}"
 # 空串表示直连 Docker Hub，放最后兜底
 REGISTRY_CANDIDATES="${REGISTRY_CANDIDATES-docker.1ms.run/ docker.m.daocloud.io/ }"
 BASE_IMAGES="node:22-alpine docker:cli python:3.11-slim"
+# PyPI 镜像候选（部署时实测小 wheel 下载速度择优，经 --build-arg PIP_INDEX_URL 传入构建）
+PIP_MIRROR_CANDIDATES="${PIP_MIRROR_CANDIDATES:-https://pypi.tuna.tsinghua.edu.cn/simple/ https://mirrors.aliyun.com/pypi/simple/ https://mirrors.cloud.tencent.com/pypi/simple/ https://repo.huaweicloud.com/repository/pypi/simple/}"
+PIP_INDEX_URL=""
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
 info()  { echo -e "${BLUE}[INFO]${NC}  $1"; }
@@ -114,10 +117,55 @@ pick_registry() {
     exit 1
 }
 
+# ---- PyPI 源探测 ----
+# 从各候选源的 simple 索引取 six 小 wheel（~11kB）实测下载速度，择最快者。
+# pip 无原生按速度换源能力（extra-index-url 按版本选包且有依赖混淆风险），故部署时探测、单源安装。
+pick_pip_mirror() {
+    info "探测 PyPI 镜像源..."
+    if ! command -v python3 >/dev/null 2>&1; then
+        warn "宿主机无 python3，跳过探测，用 Dockerfile 默认 PyPI 源"
+        return
+    fi
+    local best
+    best=$(PIP_CANDIDATES="$PIP_MIRROR_CANDIDATES" python3 - <<'PYEOF'
+import os, re, time, urllib.request
+from urllib.parse import urljoin
+best_url, best_speed = "", 0.0
+for idx in os.environ["PIP_CANDIDATES"].split():
+    try:
+        with urllib.request.urlopen(idx + "six/", timeout=8) as r:
+            page = r.read().decode("utf-8", "ignore")
+        m = re.search(r'href="([^"]+six-[^"]*-py2\.py3-none-any\.whl[^"]*)"', page)
+        if not m:
+            continue
+        url = urljoin(idx + "six/", m.group(1).split("#")[0])
+        t0 = time.monotonic()
+        with urllib.request.urlopen(url, timeout=12) as r:
+            data = r.read()
+        dt = time.monotonic() - t0
+        speed = len(data) / dt if dt > 0 else 0
+        if speed > best_speed:
+            best_url, best_speed = idx, speed
+    except Exception:
+        continue
+if best_url:
+    print(best_url)
+PYEOF
+    )
+    if [ -n "$best" ]; then
+        PIP_INDEX_URL="$best"
+        ok "采用 PyPI 源: $best"
+    else
+        warn "PyPI 源探测全部失败，用 Dockerfile 默认源"
+    fi
+}
+
 # ---- 构建 ----
 build_image() {
-    info "构建镜像 allin-one:home-server（REGISTRY='${REGISTRY}'）..."
-    (cd "$DEPLOY_DIR" && DOCKER_BUILDKIT=1 $DC build --build-arg "REGISTRY=${REGISTRY}" allin-one)
+    info "构建镜像 allin-one:home-server（REGISTRY='${REGISTRY}' PIP_INDEX_URL='${PIP_INDEX_URL:-默认}'）..."
+    local extra_args=()
+    [ -n "$PIP_INDEX_URL" ] && extra_args+=(--build-arg "PIP_INDEX_URL=${PIP_INDEX_URL}")
+    (cd "$DEPLOY_DIR" && DOCKER_BUILDKIT=1 $DC build --build-arg "REGISTRY=${REGISTRY}" "${extra_args[@]}" allin-one)
     ok "镜像构建完成"
 }
 
@@ -250,6 +298,7 @@ case "${1:-}" in
     ""|deploy|build)
         sync_source
         pick_registry
+        pick_pip_mirror
         build_image
         run_migrations
         restart_services

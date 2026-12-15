@@ -53,15 +53,17 @@ RUN apt-get update && \
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
 
-# 配置阿里云 PyPI 镜像源
-RUN pip config set global.index-url https://mirrors.aliyun.com/pypi/simple/ && \
-    pip config set install.trusted-host mirrors.aliyun.com
+# PyPI 镜像源（默认阿里云；全量部署时 deploy-home-server.sh 探测最快源经 --build-arg 覆盖）
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+RUN pip config set global.index-url ${PIP_INDEX_URL}
 
-# Copy backend requirements
-COPY backend/requirements.txt ./
+# Copy backend requirements（声明层 + 锁文件）
+COPY backend/requirements.txt backend/requirements.lock.txt ./
 
-# Install Python dependencies
-RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt
+# Install Python dependencies —— 锁文件为安装权威（全锁版、可复现、与生产 DB schema 匹配）。
+# 2026-12-15 事故：宽松范围把 procrastinate 漂移到 3.12（要求 lock_mode 列），worker 崩溃循环；
+# 锁文件 3.9.0 为已知可用。requirements.txt 仍是直接依赖声明层，维护约定见其头部。
+RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.lock.txt
 
 # Copy backend code
 COPY backend/ ./

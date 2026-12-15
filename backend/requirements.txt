@@ -14,7 +14,7 @@ psycopg2-binary>=2.9.0
 pydantic-settings>=2.0.0
 
 # Task Queue (PostgreSQL-backed)
-procrastinate>=3.0.0
+procrastinate>=3.0.0,<3.10  # 3.12 实测要求 procrastinate_jobs.lock_mode 列（生产库无，2026-12-15 worker 崩溃）；上界锁已知可用 3.9 系，schema 迁移验证后再放宽
 psycopg[binary]>=3.1.0
 
 # HTTP Client
