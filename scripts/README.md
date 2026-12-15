@@ -11,6 +11,9 @@ scripts/
 ├── migration/    # Data migration scripts
 │   ├── migrate_sqlite_to_pg.py  # SQLite to PostgreSQL migration
 │   ├── rehash_title_dedup.py    # 重算 ContentItem title_hash
+│   ├── import_the_one_markdown.py  # the-one archive/journal/_assets 批量幂等导入
+│   ├── doc_meta_extract.py      # archive 文档作者/发布时间提取（导入与回填共享）
+│   ├── backfill_doc_metadata.py # 回填 12-13 批次导入文档的作者/时间（幂等重导入回写）
 │   └── sync-data.sh             # 本地到远程数据同步
 ├── verify/       # Validation and verification scripts
 │   ├── timezone/       # Time zone related verification scripts

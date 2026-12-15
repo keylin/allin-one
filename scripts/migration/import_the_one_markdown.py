@@ -24,12 +24,16 @@ import json
 import mimetypes
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from doc_meta_extract import extract_doc_meta  # noqa: E402
 
 MD_IMG_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
 WIKI_IMG_RE = re.compile(r"!\[\[([^\]]+)\]\]")
@@ -258,15 +262,23 @@ def main() -> int:
         total_attached_imgs += len(assets_list)
         rel_parts = p.relative_to(archive_dir).parts
         auto_tags = [rel_parts[0]] if len(rel_parts) > 1 else []
-        doc_entries.append(
-            {
-                "kind": "doc",
-                "markdown": md_text,
-                "original_path": rel_path,
-                "tags": auto_tags,
-                "assets": assets_list,
-            }
-        )
+        # 元数据提取（2026-12-15 修复：此前未传 author/published_at，
+        # 导致批量导入统一落导入时间、作者 NULL 被前端显示为源名"文档库"）
+        meta = extract_doc_meta(rel_path, md_text)
+        entry: dict[str, Any] = {
+            "kind": "doc",
+            "markdown": md_text,
+            "original_path": rel_path,
+            "tags": auto_tags,
+            "assets": assets_list,
+        }
+        if meta["author"]:
+            entry["author"] = meta["author"]
+        if meta["published_at"]:
+            entry["published_at"] = meta["published_at"].strftime("%Y-%m-%d %H:%M:%S")
+        if meta["url"]:
+            entry["url"] = meta["url"]
+        doc_entries.append(entry)
 
     print(f"[archive] 准备导入 {len(doc_entries)} 篇文档（解析到本地附件 {total_attached_imgs} 个，缺失历史外链 {len(all_missing_refs)} 个）...")
     doc_created, doc_updated = _flush_batches(opener, args.api_base, args.api_key, "doc", doc_entries, path_to_id)
