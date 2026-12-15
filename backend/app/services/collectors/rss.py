@@ -19,7 +19,7 @@ from app.models.kinds import ContentKind
 from app.services.blob_store import register_referenced_asset
 from app.services.collectors.base import BaseCollector, report_found
 from app.services.collectors.utils import resolve_rss_feed_url
-from app.services.media_detection import detect_media_for_content
+from app.services.media_detection import detect_media_for_content, feed_may_contain_embed_player
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +39,15 @@ class RSSCollector(BaseCollector):
         if feed.bozo and not feed.entries:
             raise ValueError(f"Feed parse failed for '{source.name}': {feed.bozo_exception}")
 
+        # feedparser 默认净化会剥掉 <iframe>，而 RSSHub embed=1 的 B站动态把真实
+        # 视频地址放在描述 iframe 里（条目 link 仍是 t.bilibili.com 动态页）。
+        # 媒体检测用未净化副本；存储的 raw_data 仍是净化后的版本。
+        media_feed = (
+            feedparser.parse(raw_text, sanitize_html=False)
+            if feed_may_contain_embed_player(raw_text)
+            else feed
+        )
+
         existing_urls = {
             url
             for (url,) in db.query(ContentItem.url)
@@ -48,13 +57,14 @@ class RSSCollector(BaseCollector):
 
         report_found(len(feed.entries))
         new_items: list[ContentItem] = []
-        for entry in feed.entries:
+        for entry, media_entry in zip(feed.entries, media_feed.entries):
             url = self._fix_link(entry.get("link"))
             if url and url in existing_urls:
                 continue
 
             external_id = self._extract_external_id(entry)
             raw_dict = self._entry_to_dict(entry)
+            detect_dict = raw_dict if media_entry is entry else self._entry_to_dict(media_entry)
             item = ContentItem(
                 kind=ContentKind.POST.value,
                 source_id=source.id,
@@ -70,7 +80,7 @@ class RSSCollector(BaseCollector):
                 with db.begin_nested():
                     db.add(item)
                     db.flush()
-                    for det in detect_media_for_content(url, raw_dict):
+                    for det in detect_media_for_content(url, detect_dict):
                         mime = "video/mp4" if det.media_type == "video" else "audio/mpeg"
                         register_referenced_asset(
                             db,

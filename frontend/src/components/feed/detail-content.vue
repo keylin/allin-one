@@ -7,6 +7,7 @@ import ImageLightbox from '@/components/image-lightbox.vue'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import { formatTimeFull, formatTimeShort } from '@/utils/time'
+import { isEmbeddableVideoUrl } from '@/utils/video-embed'
 import { useToast } from '@/composables/useToast'
 import JudgmentBadge from '@/components/common/judgment-badge.vue'
 import TranslateToggle from '@/components/common/translate-toggle.vue'
@@ -39,22 +40,19 @@ const dupExpanded = ref(false)
 
 // --- Computed ---
 
-const isEmbeddablePlatform = (url) =>
-  url && (url.includes('bilibili.com') || url.includes('youtube.com') || url.includes('youtu.be'))
-
 // 从 item.url / raw_data / assets 提取可嵌入的视频 URL（Bilibili / YouTube）
 const embeddableVideoUrl = computed(() => {
   if (!props.item) return null
-  if (isEmbeddablePlatform(props.item.url)) return props.item.url
+  if (isEmbeddableVideoUrl(props.item.url)) return props.item.url
   try {
     const raw = typeof props.item.raw_data === 'string'
       ? JSON.parse(props.item.raw_data)
       : props.item.raw_data
     const rawUrl = raw?.url || raw?.link
-    if (isEmbeddablePlatform(rawUrl)) return rawUrl
+    if (isEmbeddableVideoUrl(rawUrl)) return rawUrl
   } catch { /* ignore */ }
   const videoAsset = props.item.assets?.find(a =>
-    (a.mime || '').startsWith('video/') && isEmbeddablePlatform(a.source_url)
+    (a.mime || '').startsWith('video/') && isEmbeddableVideoUrl(a.source_url)
   )
   if (videoAsset) return videoAsset.source_url
   return null

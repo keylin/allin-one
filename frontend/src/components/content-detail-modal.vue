@@ -13,6 +13,7 @@ import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
 import dayjs from 'dayjs'
 import { formatTimeFull } from '@/utils/time'
+import { isEmbeddableVideoUrl } from '@/utils/video-embed'
 import PodcastPlayer from '@/components/podcast-player.vue'
 import VideoPlayer from '@/components/video-player.vue'
 import IframeVideoPlayer from '@/components/iframe-video-player.vue'
@@ -333,21 +334,18 @@ const anyVideoMedia = computed(() => {
 })
 
 // 从 content.url / raw_data / assets 提取可嵌入的视频 URL（Bilibili / YouTube）
-const isEmbeddablePlatform = (url) =>
-  url && (url.includes('bilibili.com') || url.includes('youtube.com') || url.includes('youtu.be'))
-
 const embeddableVideoUrl = computed(() => {
   if (!content.value) return null
-  if (isEmbeddablePlatform(content.value.url)) return content.value.url
+  if (isEmbeddableVideoUrl(content.value.url)) return content.value.url
   try {
     const raw = typeof content.value.raw_data === 'string'
       ? JSON.parse(content.value.raw_data)
       : content.value.raw_data
     const rawUrl = raw?.url || raw?.link
-    if (isEmbeddablePlatform(rawUrl)) return rawUrl
+    if (isEmbeddableVideoUrl(rawUrl)) return rawUrl
   } catch { /* ignore */ }
   const videoAsset = content.value.assets?.find(a =>
-    (a.mime || '').startsWith('video/') && isEmbeddablePlatform(a.source_url)
+    (a.mime || '').startsWith('video/') && isEmbeddableVideoUrl(a.source_url)
   )
   if (videoAsset) return videoAsset.source_url
   return null

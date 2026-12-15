@@ -48,11 +48,16 @@ const embedUrl = computed(() => {
     }
 
     // Bilibili: video/BVxxx → player.bilibili.com/player.html?bvid=BVxxx
+    //          video/avxxx → player.bilibili.com/player.html?aid=xxx（老视频无 BV 号）
     if (url.includes('bilibili.com/video/')) {
       const match = url.match(/video\/(BV[a-zA-Z0-9]+)/)
       if (match) {
         const bvid = match[1]
         return `https://player.bilibili.com/player.html?bvid=${bvid}&autoplay=0&high_quality=1&danmaku=0`
+      }
+      const avMatch = url.match(/video\/av(\d+)/i)
+      if (avMatch) {
+        return `https://player.bilibili.com/player.html?aid=${avMatch[1]}&autoplay=0&high_quality=1&danmaku=0`
       }
     }
 

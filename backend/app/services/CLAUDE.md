@@ -82,6 +82,8 @@ SourceType → Collector 映射见 `app/services/collectors/__init__.py` 中的 
 
 没有 BilibiliVideoCollector 或 YouTubeVideoCollector。B站/YouTube 视频通过 RSSHub 发现，登记为 `referenced` 态 `Asset`（`role=enclosure`），在手动收藏晋升（`post -> doc`）或手动视频下载时落地。
 
+**B站动态 feed 的视频提取（2026-12-15）**：RSSHub `followings/dynamic` 路由的条目 link 永远是 `t.bilibili.com` 动态页（图文/纯文字动态也一样），真实视频地址只在源参数 `embed=1` 时以 `<iframe src="player.bilibili.com/player.html?aid=..&bvid=..">` 形式出现在描述 HTML 里。`media_detection.detect_media_from_embed_html` 从 iframe 提取并归一化为 `bilibili.com/video/BVxxx`（bvid 优先，老视频回退 `avxxx`）。**陷阱：feedparser 默认净化会剥掉 `<iframe>`**——RSSCollector 检测到 feed 文本含 `player.bilibili.com` 时额外做一次 `sanitize_html=False` 解析，媒体检测用未净化副本，存储的 `raw_data` 仍是净化后的版本。源参数 `embed=0` 时 feed 里没有任何视频地址，采集端无能为力（「我古子」源曾因此全部视频动态不可播放）。
+
 `sync.*` 类型不走 Collector，通过同步 API 推送数据。支持两种同步模式:
 - **internal**（Worker 内置 Fetcher）: 微信读书、B站、Emby 可通过 `/api/sync/run/{source_type}` 在服务端直接触发（均先将原始响应写入 `captures` 再派生条目与事件）
 - **script**（外部脚本）: Apple Books 等需要本地数据的走外部脚本推送至 `/api/sync/push`

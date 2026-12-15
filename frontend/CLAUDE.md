@@ -204,6 +204,10 @@ export const useSourcesStore = defineStore('sources', () => {
 - Media Session：设置锁屏/系统媒体控件的元数据与 play/pause/seek 处理器
 - 内嵌播放器通过 `registerInline()` 登记自身可见性（IntersectionObserver），当前内容的内嵌播放器在视口内时迷你播放条隐藏，避免双份控件
 
+### 视频嵌入判定（共用工具）
+
+`utils/video-embed.js` 的 `isEmbeddableVideoUrl()` 是三个详情组件（`feed/detail-content.vue`、`content-detail-modal.vue`、`content-detail-panel.vue`）判断「是否渲染 iframe 播放器」的唯一依据，**必须与 `iframe-video-player.vue` 的 embedUrl 转换能力保持一致**：只认 `bilibili.com/video/BVxxx|avxxx`、`youtube.com/watch?v=`、`shorts/`、`youtu.be/`。不要按域名宽泛匹配——`t.bilibili.com` 动态页含 `bilibili.com` 但无法嵌入，宽泛匹配会渲染出「不支持的视频平台」黑框并把普通动态帖正文挤到下面（2026-12-15 修复）。
+
 ## 全局组件
 
 `MiniPlayerBar` 挂载在 `App.vue`，通过 `playerStore.showMiniBar` 控制显隐（有活动媒体且其内嵌播放器不在视口内）。显示时 `.main-content` 自动加 `has-mini-player` class（68px padding-bottom），影响所有页面布局。视频类媒体在迷你条上提供画中画按钮（`playerStore.togglePIP()`）。
