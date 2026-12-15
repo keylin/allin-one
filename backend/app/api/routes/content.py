@@ -477,6 +477,12 @@ def _derive_card_media_info(assets_list: list[dict], item: ContentItem) -> tuple
                 cover_url = enc["href"]
                 break
 
+    # YouTube：enclosure 给的 maxresdefault 仅部分视频生成、多数 404，
+    # 改用从视频 ID 派生、对所有视频必定存在的 hqdefault；其它来源的封面保留不动。
+    yt = re.search(r"(?:youtube\.com/watch\?v=|youtube\.com/shorts/|youtu\.be/)([A-Za-z0-9_-]{11})", item.url or "")
+    if yt and (not cover_url or "maxresdefault" in cover_url):
+        cover_url = f"https://i.ytimg.com/vi/{yt.group(1)}/hqdefault.jpg"
+
     return ctype, bool(cover_url), cover_url
 
 
