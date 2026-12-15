@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import logging
 import mimetypes
@@ -15,11 +16,12 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import httpx
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import and_, asc, case, desc, exists, func, or_
 from sqlalchemy.orm import Session, aliased
@@ -430,6 +432,63 @@ def _estimate_reading_time(item: ContentItem) -> int | None:
     return max(1, round(minutes))
 
 
+# ── 同源封面代理 ──────────────────────────────────────────────
+# 收藏的视频封面多来自 i.ytimg.com（Google），国内浏览器/手机常直连失败，前端 onerror 隐藏后卡片空白。
+# 后端容器可直连这些主机，故把远程封面经后端同源转发：浏览器只跟本站通信，与设备网络无关。
+# 仅允许已知缩略图主机（防 SSRF），token 为 urlsafe_b64(源 URL)。
+_THUMB_ALLOWED_HOSTS = ("ytimg.com", "youtube.com", "youtube-nocookie.com", "ggpht.com", "googleusercontent.com")
+_THUMB_MAX_BYTES = 5 * 1024 * 1024
+_THUMB_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _thumb_host_allowed(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and any(
+        host == h or host.endswith("." + h) for h in _THUMB_ALLOWED_HOSTS
+    )
+
+
+def _thumb_proxy_url(remote: str) -> str:
+    """把远程封面 URL 包装成同源代理路径 `/api/content/thumb/<token>`。"""
+    token = base64.urlsafe_b64encode(remote.encode()).decode().rstrip("=")
+    return f"/api/content/thumb/{token}"
+
+
+@router.get("/thumb/{token}")
+async def get_thumb(token: str):
+    """同源转发已允许主机的缩略图（GET，无状态，供 <img> 直接引用）。"""
+    if not _THUMB_TOKEN_RE.match(token):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="bad token")
+    try:
+        url = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode("utf-8")
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="bad token")
+    if not _thumb_host_allowed(url):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="host not allowed")
+    try:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
+            upstream = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"upstream error: {e}")
+    if upstream.status_code != 200:
+        raise HTTPException(status_code=upstream.status_code, detail="upstream not ok")
+    ctype = (upstream.headers.get("content-type") or "").lower()
+    if not ctype.startswith("image/"):
+        ctype = "image/jpeg"
+    body = upstream.content
+    if len(body) > _THUMB_MAX_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="image too large")
+    return Response(
+        content=body,
+        media_type=ctype,
+        headers={"Cache-Control": "public, max-age=604800", "Accept-Ranges": "none"},
+    )
+
+
 def _derive_card_media_info(assets_list: list[dict], item: ContentItem) -> tuple[str, bool, str | None]:
     """根据资源列表计算卡片展示用的 `(content_type, has_thumbnail, cover_url)`"""
     mimes = [(a.get("mime") or "").lower() for a in assets_list]
@@ -481,7 +540,7 @@ def _derive_card_media_info(assets_list: list[dict], item: ContentItem) -> tuple
     # 改用从视频 ID 派生、对所有视频必定存在的 hqdefault；其它来源的封面保留不动。
     yt = re.search(r"(?:youtube\.com/watch\?v=|youtube\.com/shorts/|youtu\.be/)([A-Za-z0-9_-]{11})", item.url or "")
     if yt and (not cover_url or "maxresdefault" in cover_url):
-        cover_url = f"https://i.ytimg.com/vi/{yt.group(1)}/hqdefault.jpg"
+        cover_url = _thumb_proxy_url(f"https://i.ytimg.com/vi/{yt.group(1)}/hqdefault.jpg")
 
     return ctype, bool(cover_url), cover_url
 

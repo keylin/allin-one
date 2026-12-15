@@ -9,8 +9,9 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.core.config import settings
 
 # 资源流式传输路径豁免认证：浏览器原生 <video>/<audio>/<img> 标签无法携带自定义 X-API-Key header
-# 仅豁免 GET /api/assets/<hex_id>，路径含不可猜测的 UUID
-_MEDIA_PATH_RE = re.compile(r"^/api/assets/[a-f0-9]+$")
+# - GET /api/assets/<hex_id>：路径含不可猜测的 UUID
+# - GET /api/content/thumb/<token>：同源封面代理，token 为 urlsafe_b64(已允许主机的封面 URL)，无敏感数据
+_MEDIA_PATH_RE = re.compile(r"^(/api/assets/[a-f0-9]+|/api/content/thumb/[A-Za-z0-9_-]+)$")
 
 
 class APIKeyMiddleware(BaseHTTPMiddleware):
