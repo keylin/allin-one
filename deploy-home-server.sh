@@ -15,7 +15,7 @@
 # quick 模式（增量部署）：后端代码经只读卷 ./backend/app:/app/app:ro 挂进四个应用容器，
 #   rsync 后 force-recreate 即载入新代码，跳过镜像构建/依赖安装/前端构建/迁移，秒级生效。
 #   仅适用于「纯后端代码、无 requirements/前端/数据库迁移变更」；其余一律走完整 deploy。
-#   前提：compose 已为应用服务配置代码卷挂载（缺挂载时 quick 会报错拒绝，避免静默无效部署）。
+#   若 compose 尚无代码卷挂载（如全新环境），quick 会自动幂等注入（先备份 .pre-mounts.bak、注入后校验 compose 可解析，失败即回滚）。
 #
 # 环境变量:
 #   DEPLOY_DIR       生产目录（默认 /opt/allin-one）。其中 docker-compose.home-server.yml
@@ -132,12 +132,46 @@ restart_services() {
 # 四个共用 allin-one:home-server 镜像的应用容器；postgres/rsshub/browserless 是独立镜像，不受后端代码影响。
 APP_SERVICES="allin-one allin-worker-pipeline allin-worker-scheduled allin-mcp"
 
-quick_restart() {
-    # 守卫：compose 必须已配置代码卷挂载，否则 recreate 仍跑镜像里的旧代码（静默无效部署）
-    if ! grep -q "backend/app:/app/app:ro" "$DEPLOY_DIR/$COMPOSE_FILE"; then
-        err "compose 缺少 ./backend/app:/app/app:ro 代码卷挂载，quick 不可用。请先为应用服务加挂载，或改用完整 deploy。"
+# 幂等确保四个应用服务已配置只读代码卷挂载；缺失则注入机器本地 compose（备份一次）。
+# 使 quick 在「全新环境」也能自愈——挂载逻辑以本脚本为准，不必手工编辑 compose。
+ensure_code_mounts() {
+    local cf="$DEPLOY_DIR/$COMPOSE_FILE"
+    if grep -q "backend/app:/app/app:ro" "$cf"; then
+        info "代码卷挂载已存在，跳过注入"
+        return 0
+    fi
+    warn "compose 缺代码卷挂载，注入到 $cf（先备份 .pre-mounts.bak）"
+    cp "$cf" "$cf.pre-mounts.bak"
+    python3 - "$cf" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
+lines = open(p).read().split("\n")
+targets = {"allin-one", "allin-worker-pipeline", "allin-worker-scheduled", "allin-mcp"}
+out, cur, done = [], None, set()
+for ln in lines:
+    m = re.match(r"^    container_name: (\S+)\s*$", ln)
+    if m:
+        cur = m.group(1)
+    out.append(ln)
+    if re.match(r"^    volumes:\s*$", ln) and cur in targets and cur not in done:
+        out.append("      - ./backend/app:/app/app:ro")
+        if cur == "allin-mcp":
+            out.append("      - ./backend/mcp_server.py:/app/mcp_server.py:ro")
+        done.add(cur)
+open(p, "w").write("\n".join(out))
+print(f"injected mounts for: {sorted(done)}")
+PYEOF
+    # 校验注入后的 compose 仍可解析，失败即回滚，避免写坏生产配置
+    if ! (cd "$DEPLOY_DIR" && $DC config >/dev/null 2>&1); then
+        err "注入后 compose 解析失败，回滚"
+        mv "$cf.pre-mounts.bak" "$cf"
         exit 1
     fi
+    ok "代码卷挂载注入完成"
+}
+
+quick_restart() {
+    ensure_code_mounts
     info "增量重启应用容器（代码经只读卷挂载，跳过镜像构建）..."
     (cd "$DEPLOY_DIR" && $DC up -d --no-deps --force-recreate $APP_SERVICES)
     ok "应用容器已更新"
