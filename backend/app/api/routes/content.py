@@ -2204,6 +2204,14 @@ def get_content(content_id: str, db: Session = Depends(get_db)):
         .first()
     )
     data["derived_from_id"] = derived_link.to_id if derived_link else None
+    # 晋升 doc 的原始来源名（前端详情头用它替代恒为"文档库"的冗余源徽章）
+    derived_source_name = None
+    if derived_link:
+        orig_item = db.get(ContentItem, derived_link.to_id)
+        if orig_item and orig_item.source_id:
+            orig_src = db.get(SourceConfig, orig_item.source_id)
+            derived_source_name = orig_src.name if orig_src else None
+    data["derived_from_source_name"] = derived_source_name
 
     # 图书详情扩展块（兼容书架详情视图）
     if item.kind == ContentKind.BOOK.value:

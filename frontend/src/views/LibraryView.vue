@@ -347,7 +347,7 @@ onMounted(fetchDocs)
 
           <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-400">
             <div class="flex items-center gap-2 min-w-0 truncate">
-              <span class="font-medium text-slate-500 truncate">{{ doc.author || doc.source_name || '文档库' }}</span>
+              <span class="font-medium text-slate-500 truncate">{{ doc.author || '未知作者' }}</span>
               <span>·</span>
               <span class="shrink-0">{{ formatTimeShort(doc.published_at || doc.collected_at) }}</span>
               <span v-if="doc.reading_time_min" class="shrink-0">· {{ doc.reading_time_min }} 分钟</span>

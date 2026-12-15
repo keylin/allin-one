@@ -20,6 +20,14 @@ const loading = ref(false)
 const videoError = ref(false)
 const activeTab = ref('read') // 'read' | 'analysis' | 'original' | 'raw'
 
+// 详情头来源：doc 的源恒为"文档库"（冗余），晋升 doc 显示原帖来源，导入 doc 不显示
+const headerSource = computed(() => {
+  const c = content.value
+  if (!c) return null
+  if (c.kind === 'doc') return c.derived_from_source_name || null
+  return c.source_name || null
+})
+
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   if (node.tagName === 'A') {
     node.setAttribute('target', '_blank')
@@ -298,10 +306,10 @@ defineExpose({ content })
         <h2 class="text-xl font-bold text-slate-900 mb-1">{{ content.title }}</h2>
         <p v-if="tr.titleZh && tr.showTranslation" class="text-base text-slate-500 mb-2" translate="no">{{ tr.titleZh }}</p>
         <div class="flex items-center gap-3 text-sm text-slate-400 flex-wrap">
-          <span class="font-medium text-slate-500">{{ content.source_name || '未知来源' }}</span>
-          <span v-if="content.author">{{ content.author }}</span>
+          <span v-if="content.author" class="font-medium text-slate-500">{{ content.author }}</span>
+          <span v-if="headerSource" :title="content.kind === 'doc' ? '原始来源' : '来源'" class="font-medium text-slate-500">{{ headerSource }}</span>
           <span v-if="content.published_at" title="发布时间">发布于 {{ formatTime(content.published_at) }}</span>
-          <span v-if="content.created_at" title="采集时间" class="text-slate-400/80">采集于 {{ formatTime(content.created_at) }}</span>
+          <span v-if="content.collected_at" title="采集时间" class="text-slate-400/80">采集于 {{ formatTime(content.collected_at) }}</span>
         </div>
 
         <!-- SimHash fingerprint (subtle) -->

@@ -165,6 +165,14 @@ async function loadContent() {
   }
 }
 
+// 详情头来源：doc 的源恒为"文档库"（冗余），晋升 doc 显示原帖来源，导入 doc 不显示
+const headerSource = computed(() => {
+  const c = content.value
+  if (!c) return null
+  if (c.kind === 'doc') return c.derived_from_source_name || null
+  return c.source_name || null
+})
+
 // 渲染分析结果为 Markdown
 const renderedAnalysis = computed(() => {
   if (!content.value?.analysis_result) return ''
@@ -438,10 +446,10 @@ function formatTime(t) {
             <h2 class="text-base md:text-xl font-bold text-slate-900 mb-1 line-clamp-2">{{ content?.title || '内容详情' }}</h2>
             <p v-if="tr.titleZh && tr.showTranslation" class="text-sm md:text-base text-slate-500 mb-1.5" translate="no">{{ tr.titleZh }}</p>
             <div class="flex items-center gap-1.5 md:gap-3 text-sm md:text-xs text-slate-400 flex-wrap">
-              <span v-if="content?.source_name" class="font-medium text-slate-500">{{ content.source_name }}</span>
+              <span v-if="content?.author" class="font-medium text-slate-500">{{ content.author }}</span>
+              <span v-if="headerSource" :title="content?.kind === 'doc' ? '原始来源' : '来源'" class="font-medium text-slate-500">{{ headerSource }}</span>
               <span v-if="content?.published_at" title="发布时间">发布于 {{ formatTime(content.published_at) }}</span>
-              <span v-if="content?.author" class="hidden md:inline">{{ content.author }}</span>
-              <span v-if="content?.created_at" title="采集时间" class="text-slate-400/80 hidden md:inline">采集于 {{ formatTime(content.created_at) }}</span>
+              <span v-if="content?.collected_at" title="采集时间" class="text-slate-400/80">采集于 {{ formatTime(content.collected_at) }}</span>
             </div>
           </div>
           <button
