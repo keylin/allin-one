@@ -55,7 +55,7 @@ docker compose up -d --build
 ./deploy-home-server.sh status   # 容器状态
 ```
 
-**增量 vs 全量**：四个应用容器（`allin-one` / 两 worker / `allin-mcp`）的 compose 已配 `./backend/app:/app/app:ro` 只读代码卷（mcp 另挂 `mcp_server.py`），代码来自挂载而非镜像。**纯后端代码、无 requirements/前端/迁移变更**走 `quick`（rsync + recreate，跳过构建，~30s）；涉及依赖、前端产物或数据库迁移一律走全流程 `deploy`。`quick` 带 compose 挂载守卫，缺挂载即报错拒绝。代码卷是机器本地 compose 的配置（不在仓库），新建环境须先补挂载。
+**增量 vs 全量**：四个应用容器（`allin-one` / 两 worker / `allin-mcp`）的 compose 已配 `./backend/app:/app/app:ro` 只读代码卷（mcp 另挂 `mcp_server.py`），代码来自挂载而非镜像。**纯后端代码、无 requirements/前端/迁移变更**走 `quick`（rsync + recreate，跳过构建，~30s）；涉及依赖、前端产物或数据库迁移一律走全流程 `deploy`。`quick` 会**自愈代码卷挂载**：compose 缺挂载时由 `ensure_code_mounts` 幂等注入（备份 `.pre-mounts.bak` → 注入 → `compose config` 校验 → 失败回滚），全新环境可直接跑 quick，无需手工编辑机器本地 compose。代码卷配置随仓库脚本走，机器本地 compose 仍被 rsync 排除、不被覆盖。
 
 生产目录 `/opt/allin-one` 是仓库的 rsync 镜像，不是 git checkout；其中 `docker-compose.home-server.yml`、`.env`、`.restic-password`、`.backup.env` 是机器本地文件，不在仓库、不会被同步覆盖。**发版一律跑 `deploy-home-server.sh`（全流程或 quick），不要手工 rsync / docker build**。备份脚本 `scripts/backup-home-server.sh`（pg_dump + data/ → restic，见 `docs/system_design.md` §9.3）**手动运行**；systemd timer 已装但按用户决定停用。
 
