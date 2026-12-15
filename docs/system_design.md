@@ -1110,30 +1110,44 @@ volumes:
 ### 8.2 多阶段 Dockerfile
 
 ```dockerfile
+# 基础镜像仓库前缀：国内默认 docker.1ms.run，部署脚本探测可用源后经 --build-arg 覆盖
+ARG REGISTRY=docker.1ms.run/
+
 # Stage 1: Frontend Build
-FROM node:22-alpine AS frontend-builder
+FROM ${REGISTRY}node:22-alpine AS frontend-builder
+RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories
 WORKDIR /app/frontend
+RUN npm config set registry https://registry.npmmirror.com
 COPY frontend/package*.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci
 COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Docker CLI (for RSSHub container management)
-FROM docker:cli AS docker-cli
+FROM ${REGISTRY}docker:cli AS docker-cli
 
 # Stage 3: Backend Runtime
-FROM python:3.11-slim
+FROM ${REGISTRY}python:3.11-slim
+RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debian.sources && \
+    sed -i 's/security.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debian.sources
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
-COPY backend/requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
+# PyPI 源：默认阿里云，全量部署时 pick_pip_mirror 探测最快源经 --build-arg 覆盖
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+RUN pip config set global.index-url ${PIP_INDEX_URL}
+# 锁文件为安装权威（全锁版、可复现、与生产 DB schema 匹配）；requirements.txt 是直接依赖声明层
+COPY backend/requirements.txt backend/requirements.lock.txt ./
+RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.lock.txt
 COPY backend/ ./
 COPY --from=frontend-builder /app/frontend/dist ./static
-RUN mkdir -p data/db data/media data/reports data/logs
+RUN mkdir -p data/db data/blobs data/export data/reports data/logs
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 ```
+
+> 2026-12-15 起依赖安装以 `requirements.lock.txt` 为权威（当日事故：宽松范围把 procrastinate 漂移到 3.12，要求生产库不存在的 `lock_mode` 列，两 worker 崩溃循环；锁版 3.9.0 修复）。`requirements.txt` 保留直接依赖区间声明，改动后须全量构建验证并回写锁文件。
 
 ### 8.3 部署脚本
 
@@ -1145,7 +1159,7 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 | `deploy-remote.sh` | 开发机 | 通过 SSH 部署到远程服务器 | `docker-compose.remote.yml` |
 | `deploy-home-server.sh` | 家庭服务器本机 | 同机 `/opt/allin-one` 生产目录 | `docker-compose.home-server.yml`（机器本地文件，不入库） |
 
-`deploy-home-server.sh` 流程：rsync 源码到生产目录（`--delete`，排除 `.env`/compose/数据/证书等本地文件）→ 探测可用基础镜像源（依次拉取 node/docker-cli/python 三个基础镜像，超时即换下一个，最后直连 Docker Hub）→ `docker compose build --build-arg REGISTRY=<选中源>` → `up -d` → 等待 healthy → `alembic upgrade head` → 健康检查。Dockerfile 的 `ARG REGISTRY` 默认 `docker.1ms.run/`，其它部署路径行为不变。
+`deploy-home-server.sh` 全流程：rsync 源码到生产目录（`--delete`，排除 `.env`/compose/数据/证书等本地文件）→ 探测基础镜像源（`REGISTRY_CANDIDATES` 依次拉取 node/docker-cli/python 三个基础镜像，超时换下一个，最后直连 Docker Hub）→ **探测 PyPI 源**（`pick_pip_mirror`：TUNA/阿里/腾讯/华为四候选实测 six 小 wheel 下载速度择优；pip 无原生按速度换源能力，`extra-index-url` 按版本选包且有依赖混淆风险，故部署时探测、单源安装）→ `docker compose build --build-arg REGISTRY=<...> --build-arg PIP_INDEX_URL=<...>` → **用新镜像起一次性容器跑 `alembic upgrade head`**（失败即中止，容器未切换）→ `up -d` → 等待 healthy → `/health` 检查。`quick` 模式（仅纯后端代码、无 requirements/前端/迁移变更）：rsync + force-recreate 四个应用容器，代码经只读卷挂载载入，跳过构建/依赖/前端/迁移，详见 the-one `_spec/base/60-运维.md` §2。
 
 ```bash
 #!/bin/bash
