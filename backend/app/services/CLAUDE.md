@@ -100,4 +100,6 @@ SourceType → Collector 映射见 `app/services/collectors/__init__.py` 中的 
 
 `external_id = md5(规范化后的绝对链接)`，没有链接才退回 `md5(源地址|标题)`。规范化 = 补全为绝对地址 + 去掉 `#fragment`。**不要把列表序号掺进去重键**：榜单类页面（如 V2EX 热帖）的排名和 `#replyN` 时刻在变，掺了序号或原始链接，同一条内容每次采集都会被当成新的。L1 抓取带一个固定、自洽的桌面浏览器 UA。
 
-> 背景：RSSHub 给每个出站请求套一组随机生成的浏览器指纹，V2EX 的 Cloudflare 对整个域名返回 403（`/v2ex/*` 全部 503）；关掉随机指纹（`NO_RANDOM_UA`）或固定 UA 又会让 `/reuters/*` 失败——两者在 RSSHub 这一层不可兼得，且开关是全局的。所以「v2ex热帖」改用 `web.scraper` 直接抓 `https://www.v2ex.com/?tab=hot`，`item_selector` 用 `:not(:has(a.node[href="/go/promotions"]))` 排掉推广节点。**改 RSSHub 的全局配置前，必须把所有走 RSSHub 的数据源逐个测一遍。**
+> 背景：RSSHub 给每个出站请求套一组随机生成的浏览器指纹，V2EX 的 Cloudflare 对整个域名返回 403（`/v2ex/*` 全部 503）；关掉随机指纹（`NO_RANDOM_UA`）或固定 UA 又会让 `/reuters/*` 失败——两者在 RSSHub 这一层不可兼得，且开关是全局的。所以「v2ex热帖」曾改用 `web.scraper` 直接抓 `https://www.v2ex.com/?tab=hot`，`item_selector` 用 `:not(:has(a.node[href="/go/promotions"]))` 排掉推广节点。**改 RSSHub 的全局配置前，必须把所有走 RSSHub 的数据源逐个测一遍。**
+>
+> **后续（2026-12-16）**：上游 #23372（2026-09-24）已按路由修复——v2ex 各路由出站显式指定标准 `user-agent`（`config.ua`）覆盖随机指纹，不动全局开关。RSSHub 镜像升级到 2026-12-16 构建后，「v2ex热帖」已切回 `rss.standard`（`http://rsshub:1200/v2ex/topics/hot`），feed description 自带帖子全文，采集即有全文。升级后全部 9 个活跃 RSSHub 源批量采集验证通过。注意：新版 bilibili `getPublicUserCard`（card API）不带标准 UA，容器冷启动初期偶发 B站 -352 风控（实测数分钟内自愈，正常 UA 直连 10/10 通过）；若复发，上游修法同 v2ex（给该调用显式 UA）。
