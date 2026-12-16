@@ -34,7 +34,6 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
 
 const md = new MarkdownIt({ html: true, linkify: true, typographer: true, breaks: true })
 
-const contentViewMode = ref('best') // 'best' | 'processed' | 'raw'
 const dupExpanded = ref(false)
 
 
@@ -186,39 +185,12 @@ function onVideoPlayerError() {
   toast.warning(isCodecError ? '视频编码不兼容，已切换为在线播放' : '本地播放失败，已切换为在线播放', { duration: 4000 })
 }
 
-// 是否两个版本都有内容，支持切换
-const hasBothVersions = computed(() => {
-  return !!props.item?.body && hasRawContent.value
-})
-
-// 当前展示的正文 HTML（根据 contentViewMode 选择）
+// 当前展示的正文 HTML：body 优先，无 body 回退原始载荷（信息流帖子常态）
 const displayedBodyHtml = computed(() => {
-  const mode = contentViewMode.value
-  if (mode === 'raw' && hasRawContent.value) return renderedRawContent.value
-  if (mode === 'processed' && props.item?.body) return renderedContent.value
   if (props.item?.body) return renderedContent.value
   if (hasRawContent.value) return renderedRawContent.value
   return ''
 })
-
-// 当前展示模式的标签
-const currentViewLabel = computed(() => {
-  if (contentViewMode.value === 'raw') return '原文'
-  if (contentViewMode.value === 'processed') return '处理版'
-  return props.item?.body ? '处理版' : '原文'
-})
-
-function toggleContentView() {
-  if (contentViewMode.value === 'raw' || (contentViewMode.value === 'best' && !props.item?.body)) {
-    contentViewMode.value = 'processed'
-  } else {
-    contentViewMode.value = 'raw'
-  }
-}
-
-function resetViewMode() {
-  contentViewMode.value = 'best'
-}
 
 // 阅读辅助翻译（D41）：桌面 Chrome 本地译中文对照，译文不入库
 const bodyRef = ref(null)
@@ -257,13 +229,12 @@ function handleContentDblClick(e) {
   lightboxVisible.value = true
 }
 
-defineExpose({ resetViewMode })
 </script>
 
 <template>
   <!-- 移动端 sticky header -->
   <div v-if="isMobileOverlay" class="sticky top-0 z-10 bg-white/95 backdrop-blur-sm border-b border-slate-100 px-3 py-2">
-    <!-- Row 1: 返回 + 来源 · 时间 + 内容切换 chip -->
+    <!-- Row 1: 返回 + 来源 · 时间 -->
     <div class="flex items-center gap-1.5">
       <button class="shrink-0 p-2 -ml-2 rounded-lg text-slate-500 active:bg-slate-100 transition-colors" @click="emit('back')">
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
@@ -278,16 +249,6 @@ defineExpose({ resetViewMode })
         <span class="text-slate-300 shrink-0">&middot;</span>
         <span v-if="item.published_at" class="shrink-0">{{ formatTimeShort(item.published_at) }}</span>
       </div>
-      <button
-        v-if="hasBothVersions"
-        class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium rounded-full border border-slate-200 text-slate-500 active:bg-slate-100 transition-all"
-        @click="toggleContentView"
-      >
-        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 21L3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" />
-        </svg>
-        {{ currentViewLabel }}
-      </button>
     </div>
     <!-- Row 2: 标题（最多2行） -->
     <h2 class="mt-1 text-base font-bold text-slate-900 line-clamp-2 pl-1" :title="item.title">{{ item.title }}</h2>
@@ -381,18 +342,6 @@ defineExpose({ resetViewMode })
         </svg>
         查看来源
       </a>
-
-      <!-- 切换原文/处理版按钮 -->
-      <button
-        v-if="hasBothVersions"
-        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:border-slate-300 hover:text-slate-800 transition-all"
-        @click="toggleContentView"
-      >
-        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 21L3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" />
-        </svg>
-        {{ currentViewLabel === '处理版' ? '查看原文' : '查看处理版' }}
-      </button>
 
       <!-- 线索按钮 -->
       <button

@@ -46,7 +46,6 @@ const content = ref(null)
 const loading = ref(false)
 const transitioning = ref(false)
 const videoPlayerFailed = ref(false)
-const contentViewMode = ref('best') // 'best' | 'processed' | 'raw'
 
 // --- Chat composable ---
 const {
@@ -128,7 +127,6 @@ watchEffect((onCleanup) => {
 // 监听 contentId 变化，加载数据
 watch(() => props.contentId, async (newId) => {
   if (newId && props.visible) {
-    contentViewMode.value = 'best'
     transitioning.value = true
     await loadContent()
     loadHistory(newId)
@@ -351,18 +349,11 @@ const embeddableVideoUrl = computed(() => {
   return null
 })
 
-// 当前展示的正文 HTML
+// 当前展示的正文 HTML：body 优先，无 body 回退原始载荷（信息流帖子常态）
 const displayedBodyHtml = computed(() => {
-  const mode = contentViewMode.value
-  if (mode === 'raw' && hasRawContent.value) return renderedRawContent.value
-  if (mode === 'processed' && content.value?.body) return renderedContent.value
   if (content.value?.body) return renderedContent.value
   if (hasRawContent.value) return renderedRawContent.value
   return ''
-})
-
-const hasBothVersions = computed(() => {
-  return !!content.value?.body && hasRawContent.value
 })
 
 // 阅读辅助翻译（D41）：桌面 Chrome 本地译中文对照，译文不入库
@@ -373,20 +364,6 @@ const tr = useBodyTranslation({
   title: () => (props.visible ? content.value?.title || '' : ''),
   itemKey: () => (props.visible ? content.value?.id || '' : ''),
 })
-
-const currentViewLabel = computed(() => {
-  if (contentViewMode.value === 'raw') return '原文'
-  if (contentViewMode.value === 'processed') return '处理版'
-  return content.value?.body ? '处理版' : '原文'
-})
-
-function toggleContentView() {
-  if (contentViewMode.value === 'raw' || (contentViewMode.value === 'best' && !content.value?.body)) {
-    contentViewMode.value = 'processed'
-  } else {
-    contentViewMode.value = 'raw'
-  }
-}
 
 const isFavorited = computed(() =>
   props.favorited !== null ? props.favorited : !!content.value?.is_favorited,
@@ -546,20 +523,9 @@ function formatTime(t) {
               <div class="prose prose-sm max-w-none markdown-content" v-html="renderedAnalysis"></div>
             </div>
 
-            <!-- 正文内容（智能选择最佳版本） -->
-            <div v-if="displayedBodyHtml" class="bg-slate-50 rounded-xl p-4 md:p-6 relative">
-              <div v-if="hasBothVersions" class="absolute top-4 right-4 z-10">
-                <button
-                  class="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-lg border border-slate-200 text-slate-500 hover:text-slate-700 hover:border-slate-300 bg-white transition-all shadow-sm"
-                  @click="toggleContentView"
-                >
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 21L3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" />
-                  </svg>
-                  {{ currentViewLabel === '处理版' ? '查看原文' : '查看处理版' }}
-                </button>
-              </div>
-              <div ref="bodyRef" class="prose prose-sm max-w-none markdown-content text-slate-700" :class="{ 'zh-tr-hidden': !tr.showTranslation, 'pt-6': hasBothVersions }" v-html="displayedBodyHtml" @dblclick="handleContentDblClick"></div>
+            <!-- 正文内容 -->
+            <div v-if="displayedBodyHtml" class="bg-slate-50 rounded-xl p-4 md:p-6">
+              <div ref="bodyRef" class="prose prose-sm max-w-none markdown-content text-slate-700" :class="{ 'zh-tr-hidden': !tr.showTranslation }" v-html="displayedBodyHtml" @dblclick="handleContentDblClick"></div>
             </div>
 
             <!-- 图片浏览器 Lightbox -->

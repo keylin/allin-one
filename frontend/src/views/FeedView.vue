@@ -118,8 +118,6 @@ let detailRequestId = 0
 const { success: toastSuccess, error: toastError } = useToast()
 
 // --- Detail content ref ---
-const detailContentRef = ref(null)
-const mobileDetailContentRef = ref(null)
 const mobileScrollRef = ref(null)
 
 // --- Mobile detail overlay ---
@@ -370,9 +368,6 @@ async function loadDetail(id) {
 function selectItem(item) {
   selectedId.value = item.id
   showMobileDetail.value = true
-  // Reset view mode on sub-components
-  if (detailContentRef.value) detailContentRef.value.resetViewMode()
-  if (mobileDetailContentRef.value) mobileDetailContentRef.value.resetViewMode()
   loadHistory(item.id)
   // 右栏滚回顶部
   if (rightPanelRef.value) rightPanelRef.value.scrollTop = 0
@@ -1197,7 +1192,6 @@ onUnmounted(() => {
         <div v-else-if="detailContent" class="flex-1 min-w-0 flex flex-col">
           <div ref="rightPanelRef" class="flex-1 overflow-y-auto overflow-x-hidden p-6 space-y-4">
             <DetailContent
-              ref="detailContentRef"
               :item="detailContent"
               @favorite="handleDetailFavorite"
               @lead="handleDetailLead"
@@ -1279,7 +1273,6 @@ onUnmounted(() => {
           <div v-else-if="detailContent" class="flex-1 min-h-0 flex flex-col">
             <div ref="mobileScrollRef" class="flex-1 overflow-y-auto">
               <DetailContent
-                ref="mobileDetailContentRef"
                 :item="detailContent"
                 :is-mobile-overlay="true"
                 @back="closeMobileDetail"
