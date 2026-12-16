@@ -120,15 +120,17 @@ pick_registry() {
 # ---- PyPI 源探测 ----
 # 从各候选源的 simple 索引取 six 小 wheel（~11kB）实测下载速度，择最快者。
 # pip 无原生按速度换源能力（extra-index-url 按版本选包且有依赖混淆风险），故部署时探测、单源安装。
+#
+# **探测必须在构建容器网络内跑**（2026-12-16 事故）：此前探测在宿主机执行，
+# 而 pip 安装跑在 buildkit 容器里——TUNA 对宿主机 200、对容器网络 403（WAF 按
+# TLS/UA 指纹区分），宿主机探测选中了容器内不可用的源，连续两次构建死在第一个包。
+# 现改用与构建 RUN 步骤同网络路径的一次性容器（默认 bridge）执行同一探测脚本；
+# 镜像来自 pick_registry 已拉取的 python:3.11-slim，无额外拉取。
 pick_pip_mirror() {
-    info "探测 PyPI 镜像源..."
-    if ! command -v python3 >/dev/null 2>&1; then
-        warn "宿主机无 python3，跳过探测，用 Dockerfile 默认 PyPI 源"
-        return
-    fi
+    info "探测 PyPI 镜像源（构建容器网络内）..."
     local best
-    best=$(PIP_CANDIDATES="$PIP_MIRROR_CANDIDATES" python3 - <<'PYEOF'
-import os, re, time, urllib.request
+    best=$(docker run --rm -i -e PIP_CANDIDATES="$PIP_MIRROR_CANDIDATES" "${REGISTRY}python:3.11-slim" python - <<'PYEOF'
+import os, re, sys, time, urllib.request
 from urllib.parse import urljoin
 best_url, best_speed = "", 0.0
 for idx in os.environ["PIP_CANDIDATES"].split():
@@ -146,7 +148,8 @@ for idx in os.environ["PIP_CANDIDATES"].split():
         speed = len(data) / dt if dt > 0 else 0
         if speed > best_speed:
             best_url, best_speed = idx, speed
-    except Exception:
+    except Exception as e:
+        print(f"  skip {idx}: {type(e).__name__} {e}", file=sys.stderr)
         continue
 if best_url:
     print(best_url)
@@ -156,7 +159,7 @@ PYEOF
         PIP_INDEX_URL="$best"
         ok "采用 PyPI 源: $best"
     else
-        warn "PyPI 源探测全部失败，用 Dockerfile 默认源"
+        warn "容器内 PyPI 源探测全部失败，用 Dockerfile 默认源（阿里）"
     fi
 }
 

@@ -4,8 +4,8 @@
 # 再生成：docker exec allin-one python -m pip freeze > backend/requirements.lock.txt
 # 维护：改动 requirements.txt 后须重新全量构建验证，再回写本文件，二者保持同步。
 # 关键组合：fastmcp==3.4.7 + mcp==1.30.0（满足 mcp>=1.9,<2，见 requirements.txt 注释）。
-# 注意：本文件当前仅作参考基线，Dockerfile 仍按 requirements.txt 区间安装；
-#       切换到锁文件安装需配合一次经完整构建验证的发版（勿盲改生产构建路径）。
+# 状态：2026-12-15 起 Dockerfile 已以本文件为安装权威（fc07e17）；
+#       2026-12-16 首次锁文件全量构建验证通过（阿里源；TUNA 对构建容器网络 403，探测已改容器内执行）。
 aiofile==3.12.3
 aiofiles==25.1.0
 aiohappyeyeballs==2.7.1
