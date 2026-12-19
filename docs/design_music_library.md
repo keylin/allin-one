@@ -21,7 +21,7 @@ Songloft 是家庭音乐服务（home-server `192.168.1.103:58091`，小米音�
 - **事实与主张分层**：Songloft 的播放聚合是行动证据（raw_data），用户收藏/评分/标签是主张（set:* 事件），分开存、投影规则保证同步不覆盖手动。
 - **聚合不冒充事件**：play_history 是按上下文聚合的（无逐次时间戳），只进 raw_data，**不写 played 事件**。逐次 played 事件只来自行为日志的真实时间戳。这是"事件为真相"的硬边界。
 - **只读曲库同步**：同步器只调 Songloft GET 接口。写入仅限推荐闭环的专属歌单通道（§7），且只走 REST。
-- **浏览零外部调用**：封面同步时落地本地文件（专辑级去重），列表/详情只读本地——继承影视海报代理拖死后端的教训。
+- **浏览零外部调用**：封面同步时落地 assets（字节内容地址共享，§2.6），列表/详情只读本地——继承影视海报代理拖死后端的教训。
 
 ### 业界参照与偏离（设计方法：参考通行方案，确立新边界）
 
@@ -75,6 +75,8 @@ external_id = songloft:<song_id>
 
 ISRC/fingerprint 存 raw_data 备用，不依赖（实测基本为空）。MusicBrainz 富化与 `item_identifiers` 映射推迟（双向门）。
 
+唯一性边界（已核实）：现靠通用 `uq_source_external`(source_id, external_id)，单源（sync.songloft）够用。影视的 `kind='film'` 全局 partial unique index 是为跨源同 TMDb id；音乐若将来 user.music 手工条目要与 songloft 条目跨源合并，才需要类似 partial index——届时一次迁移，现在不加（双向门）。
+
 ### 2.3 ContentItem 映射
 
 ```
@@ -115,9 +117,16 @@ raw_data     = 见 2.4
 
 Songloft「收藏」歌单（playlist id=1，音箱侧"收藏"语音/按钮的落点）成员资格 → `set:favorite`，`origin=sync:songloft`；移出歌单 → 对既有 sync 事件追加 `retract`。投影优先级现有规则保证 manual 永不被覆盖。**不新建 watch_records 类似物**。
 
-### 2.6 封面
+### 2.6 封面（2026-12-19 修正：引用过时先例已纠正）
 
-同步时按 `cover_url` 的版本哈希（`?v=`）判断变化，拉取一次落地 `DATA_DIR/covers/music/<album_hash>.jpg`（**专辑级去重**：143 张专辑而非 2154 份），`GET /api/music/{id}/cover` 读本地文件。沿用影视海报的落盘模式（不进 assets 内联 PG，避免 ~86MB 进库）。
+跟随影视**当前**实现（`ensure_poster_asset` → `assets(role='poster', state='landed')`）。注意 `design_film_library.md` §2.6 的 `DATA_DIR/posters/` 落盘模式是审计前旧先例，代码已收编进 assets，不再引用。
+
+音乐封面每曲目一行 `assets(role='cover')`（级联删除与通用读取路径全复用），**字节绕过 5MB 内联阈值、一律走内容地址 blobs**（`assets.path=sha256`，`data=NULL`）：
+
+- 实测 Songloft 封面平均 150KB、最大 1.2MB，全库仅 **87 张不同图片**（源端已按内容哈希去重）。`land_asset_bytes` 内联无跨行去重 → 每曲目内联拷贝 ≈ **320MB 重复 bytea 进 PG**（25 倍冗余），列表页读封面压 DB。
+- blob 路由共享存储 ≈ 13MB；引用计数 GC（`assets.path` + `captures.sha256`）现成，删单曲不误收共享 blob。
+- 先例：captures「不看阈值一律 blob」（blob_store 教义）。**这是路由策略选择，不是 schema 改造**，可逆（重新落地即回内联）。落地需给 `land_asset_bytes` 加 force-blob 参数或独立落地函数（代码扩展）。
+- 拉取按 `cover_url` 的 `?v=` 版本哈希去重：同专辑同版本只拉一次；读取走通用 `/api/assets/{asset_id}`（ETag/Range 现成），浏览零外部调用。
 
 ---
 
@@ -171,7 +180,11 @@ GET /api/v1/songs/{id}/cover?v=<hash>       版本化封面
 
 ### 4.2 推送入库（allin-one 侧）
 
-走现有 `/api/sync/push` 通路（`sync.songloft` accepts_push=True，Apple Books 脚本先例）：原始日志切片落 `captures`（D18/D19 原件原则），派生逐次 `played` 事件（origin=sync:songloft，meta 见 §2.1），按 `(content_id, origin, external_id)` 幂等（D34）。
+走现有 `/api/sync/push` 通路（`sync.songloft` accepts_push=True，Apple Books 脚本先例）：原始日志切片落 `captures`（D18/D19 原件原则），派生逐次 `played` 事件（origin=sync:songloft，meta 见 §2.1），按 `(content_id, origin, external_id)` 幂等（D34，`append_event` 内建：无变化返回原事件、有变化自动 amend）。
+
+**已核实的代码扩展点**（2026-12-19）：
+- push 分发当前硬编码 ebook / video / bookmark 三个 domain（else 400），需加 **music 分支 + upsert 函数**：按 `songloft:<id>` 匹配既有曲目 → `append_event`；payload 走 `PushSyncRequest` 通用 items 字段。
+- `append_event` 只强校验事件类型与 origin，**不校验 meta 键**（RECORD_META_FIELDS 是声明性登记）——outcome/context/device 的取值校验在 push 入口做。
 
 ---
 
