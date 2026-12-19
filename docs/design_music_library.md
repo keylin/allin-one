@@ -190,7 +190,7 @@ GET /api/v1/songs/{id}/cover?v=<hash>       版本化封面
 
 - 文件日志仅 8 天，**11-21 → 12-11 的历史只存在于 docker logs（28 天窗口）与宿主原型归档**。宿主脚本已提取在手：`behavior-archive/`（gitignored）= 10882 原子事件 + 232 会话 + stats 每日快照（11-06 起）。
 - 回填：`scripts/migration/` 一次性导入脚本，读宿主归档 → captures 原件 + played 事件（幂等可重跑）。**先在测试实例验证，切换后在生产跑**。
-- 过渡期宿主脚本继续每日跑（临时 cron，待用户确认），集成版验证接管 + 回填完成后移除。
+- 过渡期**不挂任何 cron**（D46 撤回临时 cron）：stats 全量快照已在手 + 裁剪是滑动窗口保最新 + 日志保留期长于开发周期，无丢失风险。宿主原型仅按需手动跑（幂等），作回填源与调试工具；定时能力只由 allin-one periodic 承担。
 - **push music 分支裁掉**（D45）：提取在 worker 内部，不需要外部推送通路；`sync.songloft` accepts_push 暂不开（双向门，外部客户端出现再开）。`append_event` 不校验 meta 键（RECORD_META_FIELDS 是声明性登记），outcome/context/device 取值校验在服务层入口做。
 
 ---
@@ -246,7 +246,7 @@ MCP：`list_music` / `search_music`（搜本地库，非外部）/ `mark_music` 
 
 | 阶段 | 内容 | 隔离与部署 |
 |---|---|---|
-| **Phase 0（原型已实现并实测 2026-12-19）** | 宿主原型脚本每日归档（过渡，**临时 cron 待确认**）；提取逻辑移植 worker 服务 + periodic 任务（D45） | 原型 the-one 侧纯新增；worker 版在分支开发 |
+| **Phase 0（原型已实现并实测 2026-12-19）** | 宿主原型归档已在手（回填源）；提取逻辑移植 worker 服务 + periodic 任务（D45/D46：**只用 allin-one 定时，无 cron**） | 原型仅按需手动跑；worker 版在分支开发 |
 | **Phase 1 开发** | 注册表 + SongloftFetcher + 凭证 + 行为提取服务/periodic + ro 挂载注入 + /music 页面 + MCP | **feat/music-library 分支**，不进 main |
 | **Phase 1 验证** | hs 独立测试实例（独立 compose project / 端口 / PG，生产快照导入，**含两个 ro 挂载**），对真实 Songloft 只读同步实测 + 行为提取实测；宿主归档回填在测试实例验证 | **生产实例全程不动、零写入** |
 | **切换门** | 验收通过 → 合并 main → **用户执行** deploy-home-server.sh（含挂载注入）→ 生产回填 → 移除临时 cron → 测试实例下线 | 部署仅用户触发 |
