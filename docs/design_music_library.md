@@ -150,6 +150,8 @@ GET /api/v1/songs/{id}/cover?v=<hash>       版本化封面
 
 已知边界：已删除上下文的歷史无法经 API 枚举（play-history 必须指定 context）；接受，行为日志归档是更完整的长期证据。上下文遍历优化是双向门，推迟。
 
+**play_count 语义（2026-12-19 核实）**：miot 跳过**不产生** play_history 记录（跳过时无 POST /played）；web 播放在开始时记、miot 在完成时记。故 API/DB 的 play_count ≈ miot 完成数 + web 起始数，**不含被跳过的播放**——跳过与实听时长只能来自行为管线（§4）。raw_data.songloft 消费时按此口径标注。
+
 ### 3.3 触发
 
 自动同步 30 分钟（注册表 `auto_sync_minutes`，与 Emby 同节奏）+ 同步面板/页面手动按钮，走 `services/sync/runner.start_sync` 同一路径。
@@ -160,23 +162,24 @@ GET /api/v1/songs/{id}/cover?v=<hash>       版本化封面
 
 **为什么必须新建**：跳过/暂停/完成度只在容器日志里，API 与 DB 都没有；日志 10MB×3 轮转，当前窗口 2026-11-21 起 ~28 天，过期不可再生。**提取脚本最先上线**（Phase 0），每晚一天少一天历史。
 
-### 4.1 提取（the-one 侧，hs 本机脚本）
+### 4.1 提取（the-one 侧 `behavior-extract.py`，2026-12-19 已实现并实测）
 
-- 位置：`the-one/project/家庭网络/scripts/music-lib/`（music-lib 先例目录），每日定时（cron/systemd timer，hs 本机）。
-- 输入：`docker logs songloft --since <checkpoint>`。已验证的事件痕迹：
-  - `POST /api/v1/jsplugin/miot/api/player/{next,toggle,seek,song/remove}`（access log，带 remote IP = 操作设备）
-  - `[PlaylistManager] Playing song index=… title=… duration=…`（播放开始）
-  - `[PlaylistManager] Song finished / Timer fired / Playback stopped / External stop confirmed`
-  - `GET /api/v1/songs/{id}/play … dur_ms=…`（音箱拉流实际时长，remote=音箱 IP）
-  - `[VoiceMemoryV2] / [VoiceEngine]`（语音 query 原文）
-- 拼接：播放开始 → 拉流 dur_ms → 后续动作，分类 outcome：
-  - `completed`：Song finished 或 dur_ms ≥ ~95% duration
-  - `skipped`：manual next 且 dur_ms 明显小于 duration（记录实听秒数）
-  - `stopped`：Playback stopped / External stop
-  - **拼接不确定 → `outcome=unknown`，不臆造分类**（禁止臆造原则；"Tail probe advancing early" 等语义未核实的痕迹先归 unknown，核实后再细化）
-- 输出双写：① 本地 jsonl 归档（提取 checkpoint + 幂等依据，the-one 侧）；② 推送 allin-one（Phase 1 接通后）。
-- 幂等：事件 external_id = 日志痕迹稳定哈希（时间戳+歌曲+动作）；checkpoint 记最后处理时间，容器重启/日志轮转按时间戳续接。
-- 格式守卫：Songloft 升级可能改日志格式——解析失败要显式报错告警，不静默错分类。
+位置 `the-one/project/家庭网络/scripts/music-lib/behavior-extract.py`，hs 本机每日定时（cron 条目待用户确认安装）。**双源**：
+
+- **源 A：stats 插件事件文件** `/opt/songloft/data/jsplugins_data/stats/data/play_history`——「播放统计」插件持久化的逐次 **finish 事件**（songId / timestamp 毫秒 / duration / source），窗口 2026-11-06 起，**比 docker logs 长 15 天**。每日全量快照（插件端裁剪策略未核实，快照兜底）+ 增量去重。
+- **源 B：docker logs songloft**（checkpoint 续接 + 5s 重叠去重）——原子事件：PlayEvent(play/finish)、URLBuilder songId、Playing song、player 动作（next/toggle/seek/song/remove）、拉流结束（dur_ms，**含科学计数法**）、Song finished / stopped、`POST /songs/{id}/played`、语音 query；其余插件行全量归档为 plugin_log（Timer/devicePosition/MinaClient 是未来细化原料）。轮询 access 是噪音，不归档。
+
+**已核实的关键语义**：
+- **miot 跳过不写 play_history**（跳过时无 POST /played）——DB/API 的 play_count = miot 完成播放 + web 起始播放，**跳过证据只在日志里**，本管线是跳过数据的唯一来源。
+- web 播放器（songloft-player）在播放**开始**时 POST /played；miot 在**完成**时 POST。play_history.played_at 语义混合，消费时注意。
+- `Tail probe advancing early: loop detected` = 插件检测到设备在曲尾循环（position reset），**判定自然完成**（紧随 Song finished），不是跳过。
+- 音箱暂停保持拉流连接（dur_ms 可达数十分钟）；拉流时长 ≠ 实听时长；completed 会话以曲目全长为权威，非 completed 用 min(拉流时长, 墙钟+2s) 封顶。
+
+**会话重建（保守）**：因果排序——access log 时间戳是请求**完成**时刻，动作按 request_start（毫秒精度）排序，否则跳过会错归到新歌。speaker_play 开会话 → finish=completed / next=skipped / stopped=stopped / 证据链不闭合=**unknown，不臆造**。web 预览播放是独立上下文，Phase 0 只归档原子事件不重建。会话键 (song_id, started_at) 幂等，可重跑。
+
+**实测（2026-11-21→12-19 窗口）**：10882 原子事件、232 会话 = 170 completed / 17 skipped / 13 stopped / 32 unknown；17 次跳过与日志 17 次 next 调用一致；已知案例（明月杭州夜 52.3s 被跳过）精确还原；二次运行全幂等；格式守卫 0 未识别。
+
+**输出** `behavior-archive/`（gitignored）：stats-snapshots/ 每日全量快照、events.jsonl 原子事件、sessions.jsonl 会话、index.db 去重/checkpoint。Phase 0 期间本地归档是唯一副本；Phase 1 push 接通后原件真相在 allin-one captures，jsonl 退为脚本工作状态。格式守卫：打算解析的行解析失败计数告警（Songloft 升级改格式时显式暴露，不静默错分类）。
 
 ### 4.2 推送入库（allin-one 侧）
 
@@ -233,13 +236,25 @@ MCP：`list_music` / `search_music`（搜本地库，非外部）/ `mark_music` 
 
 ---
 
-## 8. 实施顺序
+## 8. 实施顺序（D44：分支隔离验证，实测通过才切换正式版本）
 
-| 阶段 | 内容 | 部署 |
+用户 2026-12-19 指令：改动太大，新分支独立开发 + 部署验证，实测通过后切换。沿用 D37 并行实例模式。
+
+| 阶段 | 内容 | 隔离与部署 |
 |---|---|---|
-| **Phase 0（立即）** | 行为提取脚本 + 每日定时，本地 jsonl 归档（不依赖 allin-one 改动） | hs cron，无发版 |
-| **Phase 1** | 注册表 + SongloftFetcher + 凭证 + push 接收（played meta 扩展）+ 提取脚本接通 push + /music 页面 + MCP | 全流程 deploy（含前端），用户执行 |
-| **Phase 2** | 信号服务 + 策展 agent + 推荐歌单写回 + 变更报告 + 存量触发流程 | 全流程 deploy + hs 定时任务 |
+| **Phase 0（脚本已实现并实测 2026-12-19）** | 行为提取脚本 + 每日定时，本地 jsonl 归档（不依赖 allin-one 改动） | the-one 侧纯新增，不碰现有服务；**cron 条目待用户确认安装** |
+| **Phase 1 开发** | 注册表 + SongloftFetcher + 凭证 + push music 分支 + /music 页面 + MCP | **feat/music-library 分支**，不进 main |
+| **Phase 1 验证** | hs 独立测试实例：独立 compose project / 端口 / PG（生产库 pg_dump 快照导入），对真实 Songloft **只读**同步实测；提取脚本 push 指向测试实例 | **生产实例全程不动、零写入** |
+| **切换门** | 验收清单通过 → 合并 main → **用户执行** deploy-home-server.sh（全流程）→ 提取脚本指向生产 → 测试实例下线 | 部署仅用户触发 |
+| **Phase 2** | 信号服务 + 策展 agent + 推荐歌单写回 + 变更报告 + 存量触发流程 | 同分支流程；测试期写回只写一次性测试歌单（验证后清理），不碰真实推荐通道与策展歌单 |
+
+**验收清单（实测通过判据）**：
+- 曲库同步：2154 本地曲目全量、电台排除、分面正确、封面 blob 共享落地（~87 份）、无变化不写库、缺席置 in_library=false 不删除
+- 行为推送：played 事件幂等（重推不重复、变化走 amend）、meta 取值校验、captures 原件落地
+- 标记：set:favorite/rating/tags 投影正确；收藏歌单 sync 投影；manual 永不被覆盖
+- 口径隔离：FEED_SCOPE 不含 music（信息流/未读/仪表盘与切换前一致）、retention 不碰 music、intel-query 口径不受影响
+- /music 页面与 MCP 四工具可用；穿越视图 played 事件渲染正常
+- 验证期间生产库与生产容器零写入（核对生产容器重启时间与库 updated_at 分布）
 
 文档同步（business_glossary / system_design / product_spec / the-one 家庭网络文档）随实施 commit。
 
@@ -247,7 +262,8 @@ MCP：`list_music` / `search_music`（搜本地库，非外部）/ `mark_music` 
 
 ## 9. 风险与待核实
 
-- **日志分类精度**：`Tail probe advancing early`（窗口内 55 次）语义未核实——可能是静音检测提前推进；核实前相关播放归 unknown。3 次 next/toggle 来源显示为路由器 IP，device 标 unknown，不并入确定手动行为。
+- **日志分类精度**：`Tail probe advancing early` 已核实为曲尾循环检测→自然完成（§4.1），不再是未知项。32 个 unknown 会话为证据链不闭合的保守存疑（窗口边缘/多设备歧义），原料已归档可重跑细化。3 次 next/toggle 来源显示为路由器 IP，device 按 remote 原样记录，不并入确定手动行为。web 预览播放的会话重建推迟（Phase 0 只归档原子事件）。
+- **stats 插件裁剪策略未核实**：事件文件是否截断旧事件未知（当前 238 条/43 天）；每日全量快照兜底，裁剪不丢历史。插件升级改文件结构时格式守卫告警。
 - **冷启动信号稀疏**（§5）：推荐质量前期有限，随归档积累改善；不为此造数据。
 - **Songloft 升级改日志格式**：提取脚本格式守卫 + 失败告警；版本升级记录见 the-one 家庭网络 07-变更记录。
 - **play-history 上下文枚举成本**：~300 请求/30 分钟，Go 服务无压力；已删除上下文历史缺失为已知边界。
