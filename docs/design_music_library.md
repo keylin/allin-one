@@ -57,9 +57,9 @@ _define(ContentKind.MUSIC, LIBRARY, label="音乐",
 
 ```python
 SYNC_SONGLOFT = "sync.songloft"   # USER / SYNCER / MUSIC
-#   captures_raw=True, credential_required=True, accepts_push=True,
+#   captures_raw=True, credential_required=True, accepts_push=False（D45：提取在 worker 内部，外部推送双向门推迟）,
 #   domain="music", auto_sync_minutes=30,
-#   panel=SyncPanel("Songloft", "music", "从 Songloft 同步曲库与播放事实（只读，每 30 分钟）；行为日志由宿主机脚本推送", "internal")
+#   panel=SyncPanel("Songloft", "music", "从 Songloft 同步曲库与播放事实（只读，每 30 分钟）；行为日志由 worker 每日提取（ro 挂载）", "internal")
 USER_MUSIC = "user.music"         # USER / NONE / MUSIC，手工归属容器（对齐 user.film）
 ```
 
@@ -158,16 +158,16 @@ GET /api/v1/songs/{id}/cover?v=<hash>       版本化封面
 
 ---
 
-## 4. 行为日志管线（一期核心，不是二期存档）
+## 4. 行为日志管线（一期核心；D45：集成进 allin-one worker，不做宿主 stray cron）
 
-**为什么必须新建**：跳过/暂停/完成度只在容器日志里，API 与 DB 都没有；日志 10MB×3 轮转，当前窗口 2026-11-21 起 ~28 天，过期不可再生。**提取脚本最先上线**（Phase 0），每晚一天少一天历史。
+**为什么必须新建**：跳过/暂停/完成度只在日志里，API 与 DB 都没有（miot 跳过不写 play_history）；日志会轮转/裁剪，过期不可再生。
 
-### 4.1 提取（the-one 侧 `behavior-extract.py`，2026-12-19 已实现并实测）
+**运行形态（D45）**：allin-one Procrastinate periodic 任务 `extract_songloft_behavior`（每日 04:10 CST，scheduled 队列，queueing_lock），服务层 `app/services/sync/songloft_behavior.py`。解析/因果排序/保守重建逻辑已在宿主原型 `the-one/project/家庭网络/scripts/music-lib/behavior-extract.py` 实测验证（2026-12-19），移植进 worker。
 
-位置 `the-one/project/家庭网络/scripts/music-lib/behavior-extract.py`，hs 本机每日定时（cron 条目待用户确认安装）。**双源**：
+**双源，经两个只读挂载进 worker**（机器本地 compose，最小权限——只挂这两个子目录，不挂整个 /opt/songloft/data，避免暴露含 jwt_secret/tokens 的 songloft.db；路径 env 可配，缺挂载任务显式报错并进 system_health；部署脚本按 ensure_code_mounts 模式幂等注入）：
 
-- **源 A：stats 插件事件文件** `/opt/songloft/data/jsplugins_data/stats/data/play_history`——「播放统计」插件持久化的逐次 **finish 事件**（songId / timestamp 毫秒 / duration / source），窗口 2026-11-06 起，**比 docker logs 长 15 天**。每日全量快照（插件端裁剪策略未核实，快照兜底）+ 增量去重。
-- **源 B：docker logs songloft**（checkpoint 续接 + 5s 重叠去重）——原子事件：PlayEvent(play/finish)、URLBuilder songId、Playing song、player 动作（next/toggle/seek/song/remove）、拉流结束（dur_ms，**含科学计数法**）、Song finished / stopped、`POST /songs/{id}/played`、语音 query；其余插件行全量归档为 plugin_log（Timer/devicePosition/MinaClient 是未来细化原料）。轮询 access 是噪音，不归档。
+- **源 A：stats 插件事件文件** `/opt/songloft/data/jsplugins_data/stats/data/play_history`——「播放统计」插件持久化的逐次 **finish 事件**（songId / timestamp 毫秒 / duration / source），窗口 2026-11-06 起。每日全量快照进 captures（插件端裁剪策略未核实，快照兜底）+ 增量去重。
+- **源 B：Songloft 每日日志文件** `/opt/songloft/data/logs/songloft-YYYY-MM-DD.log`——**格式与 docker logs 完全一致**（已核对含全部 access/插件事件），**保留仅 8 天**，每日提取余量充足。checkpoint 续接 + 跨日重叠去重。原子事件：PlayEvent(play/finish)、URLBuilder songId、Playing song、player 动作（next/toggle/seek/song/remove）、拉流结束（dur_ms，**含科学计数法**）、Song finished / stopped、`POST /songs/{id}/played`、语音 query；其余插件行全量归档为 plugin_log（Timer/devicePosition/MinaClient/ConversationMonitor 是未来细化原料）。轮询 access 是噪音，不归档。
 
 **已核实的关键语义**：
 - **miot 跳过不写 play_history**（跳过时无 POST /played）——DB/API 的 play_count = miot 完成播放 + web 起始播放，**跳过证据只在日志里**，本管线是跳过数据的唯一来源。
@@ -179,15 +179,19 @@ GET /api/v1/songs/{id}/cover?v=<hash>       版本化封面
 
 **实测（2026-11-21→12-19 窗口）**：10882 原子事件、232 会话 = 170 completed / 17 skipped / 13 stopped / 32 unknown；17 次跳过与日志 17 次 next 调用一致；已知案例（明月杭州夜 52.3s 被跳过）精确还原；二次运行全幂等；格式守卫 0 未识别。
 
-**输出** `behavior-archive/`（gitignored）：stats-snapshots/ 每日全量快照、events.jsonl 原子事件、sessions.jsonl 会话、index.db 去重/checkpoint。Phase 0 期间本地归档是唯一副本；Phase 1 push 接通后原件真相在 allin-one captures，jsonl 退为脚本工作状态。格式守卫：打算解析的行解析失败计数告警（Songloft 升级改格式时显式暴露，不静默错分类）。
+**输出（worker 服务层直写，不经 HTTP push）**：
+- 原始每日日志文件（当日完结后）与 stats 快照 → `captures`（blob_store，sha256 去重，D18/D19 原件原则）
+- 原子事件 → 按日 jsonl 落 captures（重建原料；当日文件在 data/ 工作目录累积，日完结后固化）
+- 会话 → `item_events` played（origin=sync:songloft，external_id=会话键哈希，meta 见 §2.1），`append_event` 内建幂等（无变化返回原事件、有变化自动 amend，D34）；unknown 会话也写（播放本身有证据，只是 outcome 存疑，不臆造分类）
+- checkpoint → data/ 状态文件（worker rw 卷）；运行记录 → sync_task_progress（trigger=auto）
+- 格式守卫：打算解析的行解析失败计数告警（Songloft 升级改格式时显式暴露，不静默错分类），失败进 system_health
 
-### 4.2 推送入库（allin-one 侧）
+### 4.2 历史回填与过渡（D45）
 
-走现有 `/api/sync/push` 通路（`sync.songloft` accepts_push=True，Apple Books 脚本先例）：原始日志切片落 `captures`（D18/D19 原件原则），派生逐次 `played` 事件（origin=sync:songloft，meta 见 §2.1），按 `(content_id, origin, external_id)` 幂等（D34，`append_event` 内建：无变化返回原事件、有变化自动 amend）。
-
-**已核实的代码扩展点**（2026-12-19）：
-- push 分发当前硬编码 ebook / video / bookmark 三个 domain（else 400），需加 **music 分支 + upsert 函数**：按 `songloft:<id>` 匹配既有曲目 → `append_event`；payload 走 `PushSyncRequest` 通用 items 字段。
-- `append_event` 只强校验事件类型与 origin，**不校验 meta 键**（RECORD_META_FIELDS 是声明性登记）——outcome/context/device 的取值校验在 push 入口做。
+- 文件日志仅 8 天，**11-21 → 12-11 的历史只存在于 docker logs（28 天窗口）与宿主原型归档**。宿主脚本已提取在手：`behavior-archive/`（gitignored）= 10882 原子事件 + 232 会话 + stats 每日快照（11-06 起）。
+- 回填：`scripts/migration/` 一次性导入脚本，读宿主归档 → captures 原件 + played 事件（幂等可重跑）。**先在测试实例验证，切换后在生产跑**。
+- 过渡期宿主脚本继续每日跑（临时 cron，待用户确认），集成版验证接管 + 回填完成后移除。
+- **push music 分支裁掉**（D45）：提取在 worker 内部，不需要外部推送通路；`sync.songloft` accepts_push 暂不开（双向门，外部客户端出现再开）。`append_event` 不校验 meta 键（RECORD_META_FIELDS 是声明性登记），outcome/context/device 取值校验在服务层入口做。
 
 ---
 
@@ -242,15 +246,15 @@ MCP：`list_music` / `search_music`（搜本地库，非外部）/ `mark_music` 
 
 | 阶段 | 内容 | 隔离与部署 |
 |---|---|---|
-| **Phase 0（脚本已实现并实测 2026-12-19）** | 行为提取脚本 + 每日定时，本地 jsonl 归档（不依赖 allin-one 改动） | the-one 侧纯新增，不碰现有服务；**cron 条目待用户确认安装** |
-| **Phase 1 开发** | 注册表 + SongloftFetcher + 凭证 + push music 分支 + /music 页面 + MCP | **feat/music-library 分支**，不进 main |
-| **Phase 1 验证** | hs 独立测试实例：独立 compose project / 端口 / PG（生产库 pg_dump 快照导入），对真实 Songloft **只读**同步实测；提取脚本 push 指向测试实例 | **生产实例全程不动、零写入** |
-| **切换门** | 验收清单通过 → 合并 main → **用户执行** deploy-home-server.sh（全流程）→ 提取脚本指向生产 → 测试实例下线 | 部署仅用户触发 |
+| **Phase 0（原型已实现并实测 2026-12-19）** | 宿主原型脚本每日归档（过渡，**临时 cron 待确认**）；提取逻辑移植 worker 服务 + periodic 任务（D45） | 原型 the-one 侧纯新增；worker 版在分支开发 |
+| **Phase 1 开发** | 注册表 + SongloftFetcher + 凭证 + 行为提取服务/periodic + ro 挂载注入 + /music 页面 + MCP | **feat/music-library 分支**，不进 main |
+| **Phase 1 验证** | hs 独立测试实例（独立 compose project / 端口 / PG，生产快照导入，**含两个 ro 挂载**），对真实 Songloft 只读同步实测 + 行为提取实测；宿主归档回填在测试实例验证 | **生产实例全程不动、零写入** |
+| **切换门** | 验收通过 → 合并 main → **用户执行** deploy-home-server.sh（含挂载注入）→ 生产回填 → 移除临时 cron → 测试实例下线 | 部署仅用户触发 |
 | **Phase 2** | 信号服务 + 策展 agent + 推荐歌单写回 + 变更报告 + 存量触发流程 | 同分支流程；测试期写回只写一次性测试歌单（验证后清理），不碰真实推荐通道与策展歌单 |
 
 **验收清单（实测通过判据）**：
 - 曲库同步：2154 本地曲目全量、电台排除、分面正确、封面 blob 共享落地（~87 份）、无变化不写库、缺席置 in_library=false 不删除
-- 行为推送：played 事件幂等（重推不重复、变化走 amend）、meta 取值校验、captures 原件落地
+- 行为提取（worker）：periodic 任务经 ro 挂载读取运行、played 事件幂等（重跑不重复、变化走 amend）、meta 取值校验、captures 原件落地；缺挂载显式报错且 system_health 可见；宿主归档回填正确（事件数/会话数与原型一致）
 - 标记：set:favorite/rating/tags 投影正确；收藏歌单 sync 投影；manual 永不被覆盖
 - 口径隔离：FEED_SCOPE 不含 music（信息流/未读/仪表盘与切换前一致）、retention 不碰 music、intel-query 口径不受影响
 - /music 页面与 MCP 四工具可用；穿越视图 played 事件渲染正常
