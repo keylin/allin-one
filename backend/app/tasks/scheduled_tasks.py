@@ -185,6 +185,78 @@ async def auto_sync_sources(timestamp):
 #     await generate_weekly_report()
 
 
+@proc_app.periodic(cron="10 20 * * *")  # 20:10 UTC = 04:10 CST
+@proc_app.task(queue="scheduled", queueing_lock="extract_songloft_behavior")
+async def extract_songloft_behavior(timestamp):
+    """Songloft 行为证据提取（D45/D47）—— 双源只读挂载，服务层直写 captures + played 事件。
+
+    不走 start_sync 互斥（与曲库同步写集不相交，共用互斥会让每日提取吃 409）。
+    运行记录写 sync_task_progress（_trigger=auto）；成功写 periodic_last_success kv（新鲜度判定）。
+    契约（D47）：前置条件不满足必须 failed，禁止静默 skip；源被主动停用时记录 skipped 但不算失败。
+    失败不显式重试：下一每日周期自然再试（文件日志 8 天保留 = 8 次机会），持续失败进健康判定。
+    """
+    import uuid
+    from app.core.database import SessionLocal
+    from app.core.time import utcnow
+    from app.models.content import SourceConfig
+    from app.models.sync_progress import SyncTaskProgress
+    from app.models.system_setting import SystemSetting
+    from app.services.sync.songloft_behavior import BehaviorExtractError, extract
+    from app.tasks.periodic_registry import last_success_key
+
+    task_name = "app.tasks.scheduled_tasks.extract_songloft_behavior"
+    with SessionLocal() as db:
+        source = db.query(SourceConfig).filter(
+            SourceConfig.source_type == "sync.songloft"
+        ).first()
+        if not source:
+            # 无源无法写进度行（source_id NOT NULL）；raise 让作业失败可见 + 新鲜度判定兜住
+            raise BehaviorExtractError("sync.songloft 数据源未初始化，请先在同步面板初始化并绑定凭证")
+
+        progress = SyncTaskProgress(
+            id=uuid.uuid4().hex,
+            source_id=source.id,
+            status="running",
+            started_at=utcnow(),
+            phase="extracting",
+            message="Songloft 行为证据提取...",
+            options_json={"_trigger": "auto"},
+        )
+        db.add(progress)
+        db.commit()
+
+        if not source.is_active:
+            progress.status = "completed"
+            progress.phase = "done"
+            progress.result_data = {"skipped_reason": "source_disabled"}
+            progress.completed_at = utcnow()
+            db.commit()
+            logger.info("[songloft_behavior] 源已停用，本次跳过（已记录）")
+            return
+
+        try:
+            stats = extract(db, source)
+            progress.status = "completed"
+            progress.phase = "done"
+            progress.result_data = stats
+            progress.completed_at = utcnow()
+            kv = db.get(SystemSetting, last_success_key(task_name))
+            if not kv:
+                kv = SystemSetting(key=last_success_key(task_name),
+                                   description="periodic 任务最近成功时刻（D47 新鲜度判定）")
+                db.add(kv)
+            kv.value = utcnow().isoformat()
+            db.commit()
+        except Exception as e:
+            progress.status = "failed"
+            progress.phase = "done"
+            progress.error_message = str(e)[:2000]
+            progress.completed_at = utcnow()
+            db.commit()
+            logger.error(f"[songloft_behavior] 提取失败: {e}")
+            raise  # 作业失败可见（background_jobs）+ 进度记录 + 新鲜度三重覆盖
+
+
 @proc_app.periodic(cron="0 20 * * *")  # 20:00 UTC = 04:00 CST next day
 @proc_app.task(queue="scheduled", queueing_lock="analyze_periodicity")
 async def analyze_source_periodicity(timestamp):

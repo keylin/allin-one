@@ -28,6 +28,7 @@ class ContentKind(str, Enum):
     NOTE = "note"          # 备忘（原始记录，inbox -> processed）
     BOOKMARK = "bookmark"  # 浏览器书签
     FILE = "file"          # 真正独立的文件（上传、手动视频下载、收藏提升出的图片）
+    MUSIC = "music"        # 本地曲库曲目（Songloft 库存，D43）；播客/在线音频仍是 post（D33 边界）
 
 
 @dataclass(frozen=True)
@@ -161,6 +162,17 @@ KINDS: dict[str, KindSpec] = {
             search_fields=("title", "body"),
             timeline="media",
         ),
+        # D43: 音乐——曲目级条目，专辑/艺人是 raw_data 字段 + 分面；无手动状态词表
+        # （"听没听过"由播放事实回答），手动表态只用通用 set:favorite/rating/tags
+        _define(
+            ContentKind.MUSIC,
+            LIBRARY,
+            label="音乐",
+            state_vocab=(),
+            record_types=("played",),
+            search_fields=("title", "author", "raw.album", "raw.genre"),
+            timeline="media",
+        ),
     ]
 }
 
@@ -186,7 +198,9 @@ ALL_EVENT_TYPES = SET_EVENT_TYPES + OCCURRENCE_EVENT_TYPES + CORRECTION_EVENT_TY
 # 各发生类事件允许携带的 meta 键登记（解 Q6）
 RECORD_META_FIELDS: dict[str, tuple[str, ...]] = {
     "watched": ("rating", "rewatch", "migrated"),
-    "played": ("duration", "position", "migrated"),
+    # D43/D45: 音乐逐次播放扩展——duration=实听秒数, position=结束位置秒,
+    # outcome ∈ completed/skipped/stopped/unknown, context={type,key}, device ∈ speaker/web/voice/unknown
+    "played": ("duration", "position", "migrated", "outcome", "context", "device"),
     "highlight": ("color", "cfi_range", "section_index", "migrated"),
     "note": ("color", "cfi_range", "section_index", "migrated"),
     "judged": ("verdict", "tracking_line", "ref"),
