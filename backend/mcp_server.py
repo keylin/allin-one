@@ -1147,6 +1147,32 @@ def _health_window(time_range: str) -> tuple[datetime | None, str | None]:
 
 
 @mcp.tool(annotations={"readOnlyHint": True})
+def get_music_signals(window_days: int = 30, content_id: str = "") -> str:
+    """Music listening signals computed read-time from play events + aggregate facts (D43/D45).
+
+    Per track: plays in window, outcome counts (completed/skipped/stopped/unknown), skip_rate
+    (denominator = completed+skipped only), avg listened seconds, last played, CST hour histogram,
+    aggregate play_count (CAVEAT: miot completions + web starts, skips NOT included — per-play
+    events are the only skip evidence), favorited/rating.
+    Library: totals, outcome distribution, top artists by plays.
+    Use for recommendation curation; always pull fresh (no cached taste profiles).
+
+    Args:
+        window_days: Event window (1-365, default 30).
+        content_id: Optional single track; empty = whole library.
+    """
+    try:
+        from app.services.music_signals import compute_music_signals
+        with get_db() as db:
+            return json.dumps(
+                compute_music_signals(db, max(1, min(window_days, 365)), content_id or None),
+                ensure_ascii=False, default=str,
+            )
+    except Exception as e:
+        return _internal_error("get_music_signals", e)
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
 def get_system_health(time_range: str = "7d") -> str:
     """One-call answer to "is anything silently broken?". Start here for any ops question.
 
@@ -1154,14 +1180,17 @@ def get_system_health(time_range: str = "7d") -> str:
     - overall: "healthy" / "warning" / "error"
     - sources.problems: collecting sources that keep failing or have a high 7-day failure rate
       (reasons included). Source health always uses a fixed 7-day window.
-    - sync.problems: sync/push sources (Emby, Bilibili, WeChat Read, ...) whose last sync failed,
-      is stalled, lacks a credential, or whose auto-sync has fallen behind.
+    - sync.problems: sync/push sources (Emby, Bilibili, WeChat Read, Songloft, ...) whose last sync
+      failed, is stalled, lacks a credential, or whose auto-sync has fallen behind.
     - background_jobs.failed: periodic tasks (daily report, cleanup, scheduler heartbeat...) that
       failed within time_range. still_failing=true means it has not succeeded since — these are
       failures no source-level record would ever show. retired=true means the task no longer
       exists in code (leftover history, ignored by overall). The queue keeps no exception text; the
       reason is in the worker container logs.
     - background_jobs.stuck: jobs in "doing" for over an hour.
+    - periodic_tasks.problems: registered low-frequency tasks (periodic_registry, D47) that should
+      have run but did not — last durable success older than 3x interval, or never succeeded.
+      Covers the "silently never ran" hole that background_jobs (failure-only) cannot see.
 
     Follow up with get_source_health (one source, with run history) or get_recent_failures
     (chronological error messages).

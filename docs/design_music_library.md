@@ -252,7 +252,7 @@ GET  /api/music/stats          计数（页面头部）
 
 前端 `/music` → MusicView + 详情抽屉，复用 FilmsView 模式（网格/分面/无限滚动/URL query 同步）。抽屉三段：元数据（只读）/ Songloft 事实（只读）/ 我的标记（可编辑）。
 
-MCP：`list_music` / `search_music`（搜本地库，非外部）/ `mark_music` / `get_music_signals`。
+MCP（2026-12-20 实测修正）：**复用 v2 通用工具**——`list_items(kind="music")` / `search_items` / `mark_items` 已支持音乐领域（v2 已将影视专属工具收敛进通用工具，不再新增 list_music/search_music/mark_music）；新增 `get_music_signals(window_days, content_id)` 读时信号工具。music 专属 list 分支（artist/album 分面过滤进 MCP）为双向门，推迟。`get_system_health` 输出含 periodic_tasks 新鲜度判定（D47）。
 
 ---
 

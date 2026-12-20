@@ -1,0 +1,185 @@
+"""音乐资料库路由（D43）—— /api/music
+
+列表/分面/详情/统计/信号。标记走通用 /api/content/{id}/mark（set:favorite/rating/tags）。
+封面走通用 /api/assets/{asset_id}（鉴权豁免现成，列表返回 cover_asset_id）。
+浏览零外部调用：全部读本地库与已落地资源。
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+
+import sqlalchemy as sa
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.models.content import Asset, ContentItem, ItemEvent, ItemState
+from app.models.kinds import ContentKind
+from app.schemas import error_response
+from app.services.item_events import resolve_effective_events
+from app.services.music_library import serialize_music
+from app.services.music_signals import compute_music_signals
+from app.services.search_service import apply_search_filter
+
+router = APIRouter()
+
+_SORTS = {
+    "last_played": lambda q: q.order_by(
+        ContentItem.raw_data["songloft"]["last_played_at"].astext.desc().nulls_last(),
+        ContentItem.title.asc()),
+    "added": lambda q: q.order_by(ContentItem.collected_at.desc(), ContentItem.id.desc()),
+    "title": lambda q: q.order_by(ContentItem.title.asc()),
+    "artist": lambda q: q.order_by(ContentItem.author.asc().nulls_last(), ContentItem.title.asc()),
+}
+
+
+def _cover_map(db: Session, cids: list[str]) -> dict[str, str]:
+    if not cids:
+        return {}
+    return {
+        a.content_id: a.id
+        for a in db.query(Asset).filter(
+            Asset.content_id.in_(cids), Asset.role == "cover", Asset.state == "landed"
+        ).all()
+    }
+
+
+@router.get("/")
+def list_music(
+    q: str = "",
+    artist: str = "",
+    album: str = "",
+    genre: str = "",
+    decade: int = Query(0, ge=0),
+    in_library: str = "",
+    favorited: bool = False,
+    sort: str = "last_played",
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    query = (
+        db.query(ContentItem, ItemState)
+        .outerjoin(ItemState, ItemState.content_id == ContentItem.id)
+        .filter(ContentItem.kind == ContentKind.MUSIC.value)
+    )
+    if artist:
+        query = query.filter(ContentItem.raw_data["artist"].astext == artist)
+    if album:
+        query = query.filter(ContentItem.raw_data["album"].astext == album)
+    if genre:
+        query = query.filter(ContentItem.raw_data["genre"].astext == genre)
+    if decade:
+        query = query.filter(
+            ContentItem.raw_data["year"].astext.cast(sa.Integer) >= decade,
+            ContentItem.raw_data["year"].astext.cast(sa.Integer) < decade + 10,
+        )
+    if in_library.lower() == "true":
+        query = query.filter(ContentItem.raw_data["songloft"]["in_library"].astext == "true")
+    elif in_library.lower() == "false":
+        query = query.filter(
+            sa.or_(
+                ContentItem.raw_data["songloft"]["in_library"].astext.is_(None),
+                ContentItem.raw_data["songloft"]["in_library"].astext != "true",
+            )
+        )
+    if favorited:
+        query = query.filter(ItemState.favorited_at.isnot(None))
+    if q:
+        query = apply_search_filter(query, q, kinds=[ContentKind.MUSIC.value], hide_promoted_post=False)
+
+    total = query.count()
+    order = _SORTS.get(sort, _SORTS["last_played"])
+    rows = order(query).offset((page - 1) * page_size).limit(page_size).all()
+    covers = _cover_map(db, [c.id for c, _ in rows])
+    data = []
+    for c, st in rows:
+        d = serialize_music(c, state=st)
+        d["cover_asset_id"] = covers.get(c.id)
+        data.append(d)
+    return {"code": 0, "data": data, "total": total, "page": page, "page_size": page_size, "message": "ok"}
+
+
+@router.get("/facets")
+def music_facets(db: Session = Depends(get_db)):
+    items = (
+        db.query(ContentItem.raw_data)
+        .filter(ContentItem.kind == ContentKind.MUSIC.value)
+        .all()
+    )
+    artists, albums, genres, decades = Counter(), Counter(), Counter(), Counter()
+    for (raw,) in items:
+        raw = raw if isinstance(raw, dict) else {}
+        if raw.get("artist"):
+            artists[raw["artist"]] += 1
+        if raw.get("album"):
+            albums[raw["album"]] += 1
+        if raw.get("genre"):
+            genres[raw["genre"]] += 1
+        y = raw.get("year")
+        if isinstance(y, int) and y > 0:
+            decades[(y // 10) * 10] += 1
+    fmt = lambda c: [{"value": v, "count": n} for v, n in c.most_common()]  # noqa: E731
+    return {"code": 0, "data": {
+        "artists": fmt(artists), "albums": fmt(albums),
+        "genres": fmt(genres), "decades": sorted(fmt(decades), key=lambda x: x["value"]),
+    }, "message": "ok"}
+
+
+@router.get("/stats")
+def music_stats(db: Session = Depends(get_db)):
+    base = db.query(ContentItem).filter(ContentItem.kind == ContentKind.MUSIC.value)
+    total = base.count()
+    in_lib = base.filter(ContentItem.raw_data["songloft"]["in_library"].astext == "true").count()
+    played = (
+        db.query(ItemEvent)
+        .filter(ItemEvent.type == "played", ItemEvent.origin == "sync:songloft")
+        .count()
+    )
+    favs = (
+        db.query(ItemState)
+        .join(ContentItem, ContentItem.id == ItemState.content_id)
+        .filter(ContentItem.kind == ContentKind.MUSIC.value, ItemState.favorited_at.isnot(None))
+        .count()
+    )
+    return {"code": 0, "data": {
+        "tracks_total": total, "in_library": in_lib,
+        "played_events": played, "favorited": favs,
+    }, "message": "ok"}
+
+
+@router.get("/signals")
+def music_signals(
+    window_days: int = Query(30, ge=1, le=365),
+    content_id: str = "",
+    db: Session = Depends(get_db),
+):
+    return {"code": 0, "data": compute_music_signals(db, window_days, content_id or None), "message": "ok"}
+
+
+@router.get("/{content_id}")
+def music_detail(content_id: str, db: Session = Depends(get_db)):
+    item = db.get(ContentItem, content_id)
+    if not item or item.kind != ContentKind.MUSIC.value:
+        return error_response(404, "曲目不存在")
+    st = db.get(ItemState, content_id)
+    d = serialize_music(item, state=st)
+    covers = _cover_map(db, [content_id])
+    d["cover_asset_id"] = covers.get(content_id)
+    evs = (
+        db.query(ItemEvent)
+        .filter(ItemEvent.content_id == content_id, ItemEvent.type == "played")
+        .order_by(ItemEvent.at.desc().nulls_last())
+        .limit(100)
+        .all()
+    )
+    eff = [e for e in resolve_effective_events(evs) if e.type == "played"][:20]
+    d["recent_plays"] = [{
+        "at": e.at.isoformat() if e.at else None,
+        "outcome": (e.meta or {}).get("outcome"),
+        "listened_s": (e.meta or {}).get("duration"),
+        "device": (e.meta or {}).get("device"),
+        "context": (e.meta or {}).get("context"),
+    } for e in eff]
+    return {"code": 0, "data": d, "message": "ok"}
