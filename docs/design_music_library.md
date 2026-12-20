@@ -193,6 +193,22 @@ GET /api/v1/songs/{id}/cover?v=<hash>       版本化封面
 - 过渡期**不挂任何 cron**（D46 撤回临时 cron）：stats 全量快照已在手 + 裁剪是滑动窗口保最新 + 日志保留期长于开发周期，无丢失风险。宿主原型仅按需手动跑（幂等），作回填源与调试工具；定时能力只由 allin-one periodic 承担。
 - **push music 分支裁掉**（D45）：提取在 worker 内部，不需要外部推送通路；`sync.songloft` accepts_push 暂不开（双向门，外部客户端出现再开）。`append_event` 不校验 meta 键（RECORD_META_FIELDS 是声明性登记），outcome/context/device 取值校验在服务层入口做。
 
+### 4.3 任务管理接入（D47：复用现有基建 + periodic 注册表补强）
+
+**执行**：`@proc_app.periodic(cron="10 20 * * *")`（04:10 CST）+ `@proc_app.task(queue="scheduled", queueing_lock="extract_songloft_behavior")`。不走 start_sync 互斥（与曲库同步写集不相交；共用一源互斥会让每日提取吃 409）。
+
+**记录**：sync_task_progress（挂 sync.songloft 源，_trigger=auto，result_data 带 events_new / sessions_new / outcome 分布 / unparsed 计数）→ 数据源页运行记录、recent_failures 自动可见。
+
+**状态**：checkpoint 进 SystemSetting kv（last_log_ts / last_stats_ts / stats_hash）；原子事件工作文件在 data/songloft-behavior/（日完结后固化进 captures）。失败语义：挂载缺失 / 格式漂移超阈值 / 读取异常 → 任务 failed，**禁止静默 skip**；重试随每日周期自然发生（auto_sync 同款语义）。
+
+**可复用补强（基建）**：
+- `app/tasks/periodic_registry.py` 叶子模块（不 import proc_app，system_health 可安全导入）：声明 {task_name, cron, expected_interval, health_class: heartbeat|standard, source_type?}
+- 任务成功写 SystemSetting `periodic_last_success:<task>`（durable，不受作业 7 天清理影响）
+- system_health 新鲜度判定：standard 类超 3×interval 未成功或从未成功 → problem；heartbeat 类沿用现有失败判定
+- 音乐提取是第一个消费者；Phase 2 策展任务复用。现有 7 个任务 retrofit 推迟（双向门）
+
+**前端零新增**（D47）：仪表盘健康 + 数据源页运行记录 + MCP 已覆盖可见性；任务配置留代码注册表（单一事实源），不做 UI 编辑。只读注册表视图的触发条件见 D47。
+
 ---
 
 ## 5. 信号计算（allin-one 确定性服务）
