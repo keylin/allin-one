@@ -57,18 +57,26 @@ function buildParams() {
   return params
 }
 
+// 请求代际：筛选/排序变更（reloadList）使在途的追加请求作废，
+// 防止旧排序的 page N 响应晚到后拼进新列表（重复/串页）
+let reqGen = 0
+
 async function fetchTracks(append = false) {
+  const gen = reqGen
   if (append) loadingMore.value = true
   else loading.value = true
   try {
     const res = await listMusic(buildParams())
+    if (gen !== reqGen) return
     if (res.code === 0) {
       tracks.value = append ? [...tracks.value, ...res.data] : res.data
       totalCount.value = res.total
     }
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (gen === reqGen) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
@@ -82,6 +90,7 @@ async function fetchMeta() {
 
 function reloadList() {
   page.value = 1
+  reqGen += 1
   fetchTracks(false)
 }
 

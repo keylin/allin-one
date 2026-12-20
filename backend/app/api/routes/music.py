@@ -24,13 +24,16 @@ from app.services.search_service import apply_search_filter
 
 router = APIRouter()
 
+# 每个排序都以唯一键 id 收尾：排序键有并列（同名曲目/同艺人/大量 null last_played）时，
+# PG 对并列行的顺序跨 LIMIT/OFFSET 查询不保证稳定，翻页会重复/丢条（2026-12-20 实测复现）。
 _SORTS = {
     "last_played": lambda q: q.order_by(
         ContentItem.raw_data["songloft"]["last_played_at"].astext.desc().nulls_last(),
-        ContentItem.title.asc()),
+        ContentItem.title.asc(), ContentItem.id.asc()),
     "added": lambda q: q.order_by(ContentItem.collected_at.desc(), ContentItem.id.desc()),
-    "title": lambda q: q.order_by(ContentItem.title.asc()),
-    "artist": lambda q: q.order_by(ContentItem.author.asc().nulls_last(), ContentItem.title.asc()),
+    "title": lambda q: q.order_by(ContentItem.title.asc(), ContentItem.id.asc()),
+    "artist": lambda q: q.order_by(
+        ContentItem.author.asc().nulls_last(), ContentItem.title.asc(), ContentItem.id.asc()),
 }
 
 
