@@ -1,10 +1,12 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, toRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Music, Search, Heart, RefreshCw, SlidersHorizontal, X, Disc3 } from 'lucide-vue-next'
-import { listMusic, getMusicFacets, getMusicStats, markMusic, coverUrl, MUSIC_SORT_OPTIONS } from '@/api/music'
+import { Music, Search, Heart, RefreshCw, SlidersHorizontal, X, Disc3, Plus, ListMusic, ArrowLeft, Radio } from 'lucide-vue-next'
+import { listMusic, getMusicFacets, getMusicStats, markMusic, coverUrl, MUSIC_SORT_OPTIONS,
+         listMusicPlaylists, getPlaylistSongs, createManualMusic, formatDuration } from '@/api/music'
 import { useSyncRun } from '@/composables/useSyncRun'
 import { useToast } from '@/composables/useToast'
+import { useScrollLock } from '@/composables/useScrollLock'
 import { formatTimeShort } from '@/utils/time'
 import MusicDetailDrawer from '@/components/music-detail-drawer.vue'
 
@@ -38,6 +40,72 @@ const selectedId = ref(null)
 const drawerVisible = ref(false)
 const busyId = ref(null)
 let searchTimer = null
+
+// ---- 页签：曲目 / 歌单（D48 只读视图）----
+const activeTab = ref(route.query.tab === 'playlists' ? 'playlists' : 'tracks')
+const playlists = ref([])
+const playlistsLoading = ref(false)
+const selectedPlaylist = ref(null)
+const playlistSongs = ref([])
+const playlistSongsLoading = ref(false)
+
+// ---- 手工添加（D48 记录层）----
+const addVisible = ref(false)
+const addDraft = ref({ title: '', artist: '', album: '', year: null, genre: '' })
+const savingAdd = ref(false)
+useScrollLock(toRef(addVisible))
+
+async function fetchPlaylists() {
+  playlistsLoading.value = true
+  try {
+    const res = await listMusicPlaylists()
+    if (res.code === 0) playlists.value = res.data
+    else showError(res.message || '歌单拉取失败')
+  } catch {
+    showError('歌单拉取失败（Songloft 不可达？）')
+  } finally {
+    playlistsLoading.value = false
+  }
+}
+
+async function openPlaylist(p) {
+  selectedPlaylist.value = p
+  playlistSongs.value = []
+  playlistSongsLoading.value = true
+  try {
+    const res = await getPlaylistSongs(p.id)
+    if (res.code === 0) playlistSongs.value = res.data
+  } finally {
+    playlistSongsLoading.value = false
+  }
+}
+
+function switchTab(t) {
+  activeTab.value = t
+  selectedPlaylist.value = null
+  syncQueryParams()
+  if (t === 'playlists' && !playlists.value.length) fetchPlaylists()
+}
+
+async function submitManual() {
+  if (savingAdd.value || !addDraft.value.title.trim()) return
+  savingAdd.value = true
+  try {
+    const payload = { ...addDraft.value }
+    if (payload.year === '' || payload.year == null) delete payload.year
+    else payload.year = Number(payload.year)
+    const res = await createManualMusic(payload)
+    if (res.code === 0) {
+      success('已添加手工记录')
+      addVisible.value = false
+      addDraft.value = { title: '', artist: '', album: '', year: null, genre: '' }
+      reloadList()
+      fetchMeta()
+    } else showError(res.message || '添加失败')
+  } finally {
+    savingAdd.value = false
+  }
+}
 
 const hasMore = computed(() => tracks.value.length < totalCount.value)
 const activeFilterCount = computed(() =>
@@ -96,6 +164,7 @@ function reloadList() {
 
 function syncQueryParams() {
   const query = {}
+  if (activeTab.value === 'playlists') query.tab = 'playlists'
   if (searchQuery.value.trim()) query.q = searchQuery.value.trim()
   if (filterArtist.value) query.artist = filterArtist.value
   if (filterAlbum.value) query.album = filterAlbum.value
@@ -212,6 +281,12 @@ onUnmounted(() => {
           </div>
         </div>
         <button
+          class="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-xl border border-gray-200 bg-white text-gray-700 hover:bg-gray-50 active:scale-[0.98] transition-all duration-200"
+          @click="addVisible = true"
+        >
+          <Plus class="w-4 h-4" /> 添加
+        </button>
+        <button
           class="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-xl border border-gray-200 bg-white text-gray-700 hover:bg-gray-50 active:scale-[0.98] transition-all duration-200 disabled:opacity-50"
           :disabled="!!syncState"
           @click="syncSongloft"
@@ -221,7 +296,21 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2">
+      <!-- 页签 -->
+      <div class="flex items-center gap-1.5">
+        <button
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-full border transition-all duration-200"
+          :class="activeTab === 'tracks' ? 'border-indigo-200 bg-indigo-50 text-indigo-700 font-medium' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'"
+          @click="switchTab('tracks')"
+        ><Music class="w-3.5 h-3.5" /> 曲目</button>
+        <button
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-full border transition-all duration-200"
+          :class="activeTab === 'playlists' ? 'border-indigo-200 bg-indigo-50 text-indigo-700 font-medium' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'"
+          @click="switchTab('playlists')"
+        ><ListMusic class="w-3.5 h-3.5" /> 歌单</button>
+      </div>
+
+      <div v-if="activeTab === 'tracks'" class="flex flex-wrap items-center gap-2">
         <div class="relative flex-1 min-w-[180px]">
           <Search class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
           <input
@@ -248,7 +337,7 @@ onUnmounted(() => {
         </select>
       </div>
 
-      <div v-if="showFilters" class="p-4 rounded-2xl border border-gray-100 bg-gray-50/50 space-y-3">
+      <div v-if="showFilters && activeTab === 'tracks'" class="p-4 rounded-2xl border border-gray-100 bg-gray-50/50 space-y-3">
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <label class="block">
             <span class="text-xs font-medium text-gray-500 mb-1 block">艺人</span>
@@ -302,6 +391,7 @@ onUnmounted(() => {
     <!-- 滚动区（视图自建滚动容器，应用布局 .main-content overflow:hidden） -->
     <div class="flex-1 overflow-y-auto">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
+        <template v-if="activeTab === 'tracks'">
         <p class="text-xs text-gray-400 mb-3">
           共 {{ totalCount }} 首<span v-if="activeFilterCount || searchQuery.trim()">（已筛选）</span>
         </p>
@@ -363,8 +453,99 @@ onUnmounted(() => {
           >{{ loadingMore ? '加载中...' : `加载更多（${tracks.length}/${totalCount}）` }}</button>
         </div>
         <p v-else-if="tracks.length > pageSize" class="text-center text-[11px] text-gray-300 py-6">已加载全部</p>
+        </template>
+
+        <!-- 歌单页签（D48 只读视图；完整管理用 Songloft 自带页面） -->
+        <div v-else>
+          <div v-if="selectedPlaylist">
+            <button
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 mb-3 text-sm text-gray-600 hover:bg-gray-50 rounded-lg transition-colors"
+              @click="selectedPlaylist = null"
+            ><ArrowLeft class="w-4 h-4" /> 返回歌单列表</button>
+            <h2 class="text-base font-bold text-gray-900">{{ selectedPlaylist.name }}</h2>
+            <p v-if="selectedPlaylist.description" class="text-xs text-gray-500 mt-1 mb-3 whitespace-pre-wrap">{{ selectedPlaylist.description }}</p>
+            <div v-if="playlistSongsLoading" class="py-12 text-center text-sm text-gray-400">加载中...</div>
+            <div v-else class="space-y-1 mt-3">
+              <div v-for="(s, i) in playlistSongs" :key="s.id" class="flex items-center gap-3 px-3 py-2 rounded-xl bg-white border border-gray-100">
+                <span class="text-xs text-gray-300 tabular-nums w-6 text-right shrink-0">{{ i + 1 }}</span>
+                <div class="min-w-0 flex-1">
+                  <p class="text-sm text-gray-900 truncate">{{ s.title }}</p>
+                  <p class="text-xs text-gray-500 truncate">{{ s.artist }}<span v-if="s.album"> · {{ s.album }}</span></p>
+                </div>
+                <span class="text-xs text-gray-400 tabular-nums shrink-0">{{ formatDuration(s.duration) }}</span>
+              </div>
+              <p v-if="!playlistSongs.length" class="py-8 text-center text-sm text-gray-400">歌单为空</p>
+            </div>
+          </div>
+          <div v-else>
+            <p class="text-xs text-gray-400 mb-3">歌单为只读视图，创建/编辑/排序请用 Songloft 页面；推荐歌单由 Phase 2 自动维护</p>
+            <div v-if="playlistsLoading" class="py-12 text-center text-sm text-gray-400">加载中...</div>
+            <div v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div
+                v-for="p in playlists"
+                :key="p.id"
+                class="cursor-pointer rounded-2xl border border-gray-100 bg-white p-4 shadow-sm hover:shadow-lg hover:border-gray-200 active:scale-[0.98] transition-all duration-200"
+                @click="openPlaylist(p)"
+              >
+                <div class="flex items-center gap-2">
+                  <Radio v-if="p.type === 'radio'" class="w-4 h-4 text-amber-500 shrink-0" />
+                  <ListMusic v-else class="w-4 h-4 text-indigo-500 shrink-0" />
+                  <p class="text-sm font-medium text-gray-900 truncate">{{ p.name }}</p>
+                  <span v-if="p.type === 'radio'" class="shrink-0 px-1.5 py-0.5 text-[10px] rounded-md bg-amber-50 text-amber-700">电台</span>
+                </div>
+                <p v-if="p.description" class="text-xs text-gray-500 mt-1.5 line-clamp-2">{{ p.description }}</p>
+                <p v-if="p.song_count != null" class="text-[11px] text-gray-400 mt-1.5">{{ p.song_count }} 首</p>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
+
+    <!-- 手工添加弹窗（D48 记录层） -->
+    <Teleport to="body">
+      <Transition enter-active-class="transition-opacity duration-200" enter-from-class="opacity-0" leave-active-class="transition-opacity duration-150" leave-to-class="opacity-0">
+        <div v-if="addVisible" class="fixed inset-0 z-50 bg-slate-900/30 backdrop-blur-[2px] flex items-center justify-center p-4" @click.self="addVisible = false">
+          <div class="w-full max-w-md bg-white rounded-2xl shadow-2xl p-5 space-y-3">
+            <div class="flex items-center justify-between">
+              <h2 class="text-base font-bold text-gray-900">添加手工记录</h2>
+              <button class="p-1.5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-all" @click="addVisible = false"><X class="w-4 h-4" /></button>
+            </div>
+            <p class="text-xs text-gray-400">记录盘上没有的音乐（在别处听过的）。不进 Songloft，不可播放。</p>
+            <label class="block">
+              <span class="text-xs text-gray-500 mb-0.5 block">标题 *</span>
+              <input v-model="addDraft.title" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-300" />
+            </label>
+            <div class="grid grid-cols-2 gap-2.5">
+              <label class="block">
+                <span class="text-xs text-gray-500 mb-0.5 block">艺人</span>
+                <input v-model="addDraft.artist" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-indigo-100" />
+              </label>
+              <label class="block">
+                <span class="text-xs text-gray-500 mb-0.5 block">专辑</span>
+                <input v-model="addDraft.album" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-indigo-100" />
+              </label>
+              <label class="block">
+                <span class="text-xs text-gray-500 mb-0.5 block">年份</span>
+                <input v-model="addDraft.year" type="number" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-indigo-100" />
+              </label>
+              <label class="block">
+                <span class="text-xs text-gray-500 mb-0.5 block">风格</span>
+                <input v-model="addDraft.genre" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-indigo-100" />
+              </label>
+            </div>
+            <div class="flex justify-end gap-2 pt-1">
+              <button class="px-4 py-2 text-sm rounded-xl border border-gray-200 text-gray-600 hover:bg-gray-50 transition-all" @click="addVisible = false">取消</button>
+              <button
+                class="px-4 py-2 text-sm font-medium rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 active:scale-95 transition-all disabled:opacity-50"
+                :disabled="savingAdd || !addDraft.title.trim()"
+                @click="submitManual"
+              >{{ savingAdd ? '添加中...' : '添加' }}</button>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
 
     <MusicDetailDrawer
       :visible="drawerVisible"

@@ -21,6 +21,8 @@ from app.services.item_events import resolve_effective_events
 from app.services.music_library import serialize_music
 from app.services.music_signals import compute_music_signals
 from app.services.search_service import apply_search_filter
+from app.services import songloft_manage as manage
+from pydantic import BaseModel
 
 router = APIRouter()
 
@@ -159,6 +161,106 @@ def music_signals(
     db: Session = Depends(get_db),
 ):
     return {"code": 0, "data": compute_music_signals(db, window_days, content_id or None), "message": "ok"}
+
+
+# ---- 基本曲库管理（D48：写穿源层 + 记录层；红线见 songloft_manage）----
+
+class MetaEditRequest(BaseModel):
+    title: str | None = None
+    artist: str | None = None
+    album: str | None = None
+    year: int | None = None
+    genre: str | None = None
+    track: str | None = None
+
+
+class ManualCreateRequest(BaseModel):
+    title: str
+    artist: str | None = None
+    album: str | None = None
+    year: int | None = None
+    genre: str | None = None
+
+
+class BatchRemoveRequest(BaseModel):
+    content_ids: list[str]
+
+
+def _manage_err(e: manage.ManagementError):
+    return error_response(e.code, str(e))
+
+
+@router.put("/{content_id}/meta")
+async def edit_music_meta(content_id: str, body: MetaEditRequest, db: Session = Depends(get_db)):
+    item = db.get(ContentItem, content_id)
+    if not item or item.kind != ContentKind.MUSIC.value:
+        return error_response(404, "曲目不存在")
+    try:
+        data = await manage.edit_meta(db, item, body.model_dump(exclude_none=True))
+    except manage.ManagementError as e:
+        return _manage_err(e)
+    return {"code": 0, "data": data, "message": "ok"}
+
+
+@router.post("/{content_id}/remove")
+async def remove_music(content_id: str, db: Session = Depends(get_db)):
+    item = db.get(ContentItem, content_id)
+    if not item or item.kind != ContentKind.MUSIC.value:
+        return error_response(404, "曲目不存在")
+    try:
+        data = await manage.remove_items(db, [item])
+    except manage.ManagementError as e:
+        return _manage_err(e)
+    return {"code": 0, "data": data, "message": "ok"}
+
+
+@router.post("/batch-remove")
+async def batch_remove_music(body: BatchRemoveRequest, db: Session = Depends(get_db)):
+    items = db.query(ContentItem).filter(ContentItem.id.in_(body.content_ids)).all()
+    try:
+        data = await manage.remove_items(db, items)
+    except manage.ManagementError as e:
+        return _manage_err(e)
+    return {"code": 0, "data": data, "message": "ok"}
+
+
+@router.post("/manual")
+def create_manual_music(body: ManualCreateRequest, db: Session = Depends(get_db)):
+    try:
+        item = manage.create_manual(db, body.model_dump(exclude_none=True))
+    except manage.ManagementError as e:
+        return _manage_err(e)
+    return {"code": 0, "data": serialize_music(item), "message": "ok"}
+
+
+@router.delete("/manual/{content_id}")
+def delete_manual_music(content_id: str, db: Session = Depends(get_db)):
+    item = db.get(ContentItem, content_id)
+    if not item or item.kind != ContentKind.MUSIC.value:
+        return error_response(404, "曲目不存在")
+    try:
+        n = manage.delete_manual(db, item)
+    except manage.ManagementError as e:
+        return _manage_err(e)
+    return {"code": 0, "data": {"deleted": n}, "message": "ok"}
+
+
+@router.get("/playlists")
+async def music_playlists(db: Session = Depends(get_db)):
+    try:
+        data = await manage.list_playlists(db)
+    except manage.ManagementError as e:
+        return _manage_err(e)
+    return {"code": 0, "data": data, "message": "ok"}
+
+
+@router.get("/playlists/{pid}/songs")
+async def music_playlist_songs(pid: int, db: Session = Depends(get_db)):
+    try:
+        data = await manage.playlist_songs(db, pid)
+    except manage.ManagementError as e:
+        return _manage_err(e)
+    return {"code": 0, "data": data, "message": "ok"}
 
 
 @router.get("/{content_id}")

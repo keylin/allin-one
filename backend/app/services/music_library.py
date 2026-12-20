@@ -151,6 +151,7 @@ def serialize_music(item: ContentItem, state: ItemState | None = None) -> dict:
         "format": raw.get("format"),
         "file_path": raw.get("file_path"),
         "in_library": sl.get("in_library", True),
+        "source": raw.get("source") or "songloft",
         "play_count": sum(c.get("play_count", 0) for c in sl.get("contexts") or []),
         "last_played_at": sl.get("last_played_at"),
         "contexts": sl.get("contexts") or [],

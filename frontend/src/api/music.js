@@ -25,6 +25,35 @@ export function markMusic(contentId, payload) {
   return api.post(`/content/${contentId}/mark`, payload)
 }
 
+// ---- 基本曲库管理（D48）----
+export function editMusicMeta(contentId, payload) {
+  return api.put(`/music/${contentId}/meta`, payload)
+}
+
+export function removeMusic(contentId) {
+  return api.post(`/music/${contentId}/remove`)
+}
+
+export function batchRemoveMusic(contentIds) {
+  return api.post('/music/batch-remove', { content_ids: contentIds })
+}
+
+export function createManualMusic(payload) {
+  return api.post('/music/manual', payload)
+}
+
+export function deleteManualMusic(contentId) {
+  return api.delete(`/music/manual/${contentId}`)
+}
+
+export function listMusicPlaylists() {
+  return api.get('/music/playlists')
+}
+
+export function getPlaylistSongs(pid) {
+  return api.get(`/music/playlists/${pid}/songs`)
+}
+
 export const MUSIC_SORT_OPTIONS = [
   { value: 'last_played', label: '最近播放' },
   { value: 'added', label: '最近添加' },
