@@ -16,6 +16,11 @@ export function summarizeSyncResult(r) {
   if (r.changed_films ?? r.updated_films) parts.push(`有变化 ${r.changed_films ?? r.updated_films} 部`)
   if (r.autofilled) parts.push(`自动标记看过 ${r.autofilled} 部`)
   if (r.removed_from_emby) parts.push(`${r.removed_from_emby} 部已不在 Emby`)
+  if (r.new_tracks) parts.push(`新增 ${r.new_tracks} 首曲目`)
+  if (r.changed_tracks) parts.push(`有变化 ${r.changed_tracks} 首`)
+  if (r.removed_from_library) parts.push(`${r.removed_from_library} 首已不在 Songloft`)
+  if (r.covers_landed) parts.push(`落地封面 ${r.covers_landed} 张`)
+  if (r.favorites_synced) parts.push(`收藏同步 ${r.favorites_synced} 首`)
   return parts.join(', ')
 }
 

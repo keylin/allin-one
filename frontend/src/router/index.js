@@ -14,6 +14,7 @@ const routes = [
   { path: '/ebook', component: () => import('@/views/EbookView.vue') },
   { path: '/ebook/:id', component: () => import('@/views/ebook-detail-view.vue') },
   { path: '/films', component: () => import('@/views/FilmsView.vue') },
+  { path: '/music', component: () => import('@/views/MusicView.vue') },
   { path: '/annotations', redirect: '/reading' },
   { path: '/sync', redirect: { path: '/sources', query: { tab: 'sync' } } },
   { path: '/reading', component: () => import('@/views/ReadingView.vue') },
