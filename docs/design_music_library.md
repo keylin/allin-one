@@ -265,7 +265,7 @@ MCP（2026-12-20 实测修正）：**复用 v2 通用工具**——`list_items(k
 |---|---|---|
 | **Phase 0（原型已实现并实测 2026-12-19）** | 宿主原型归档已在手（回填源）；提取逻辑移植 worker 服务 + periodic 任务（D45/D46：**只用 allin-one 定时，无 cron**） | 原型仅按需手动跑；worker 版在分支开发 |
 | **Phase 1 开发** | 注册表 + SongloftFetcher + 凭证 + 行为提取服务/periodic + ro 挂载注入 + /music 页面 + MCP | **feat/music-library 分支**，不进 main |
-| **Phase 1 验证** | hs 独立测试实例（独立 compose project / 端口 / PG，生产快照导入，**含两个 ro 挂载**），对真实 Songloft 只读同步实测 + 行为提取实测；宿主归档回填在测试实例验证 | **生产实例全程不动、零写入** |
+| **Phase 1 验证（2026-12-20 完成，ALL PASS）** | hs 独立测试实例（project allin-one-music-test / 端口 8002 / 独立 PG，生产快照 11120 条导入，挂载由 deploy 脚本注入），19 项验收全绿：UI 运行时、源初始化/凭证/同步 2154 曲、FEED_SCOPE 基线 6627 不变、回填幂等（200 会话）、**periodic 任务真实路径**（defer→worker→进度行→成功 kv）、新鲜度判定无问题、缺挂载显式失败、retention 未来 cutoff 不碰 music、生产容器未重启+生产库 music=0。验收脚本 `scripts/verify/music/acceptance_test_instance.py` | **生产实例全程零写入（已核对）** |
 | **切换门** | 验收通过 → 合并 main → **用户执行** deploy-home-server.sh（含挂载注入）→ 生产回填 → 移除临时 cron → 测试实例下线 | 部署仅用户触发 |
 | **Phase 2** | 信号服务 + 策展 agent + 推荐歌单写回 + 变更报告 + 存量触发流程 | 同分支流程；测试期写回只写一次性测试歌单（验证后清理），不碰真实推荐通道与策展歌单 |
 
