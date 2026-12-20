@@ -189,7 +189,8 @@ GET /api/v1/songs/{id}/cover?v=<hash>       版本化封面
 ### 4.2 历史回填与过渡（D45）
 
 - 文件日志仅 8 天，**11-21 → 12-11 的历史只存在于 docker logs（28 天窗口）与宿主原型归档**。宿主脚本已提取在手：`behavior-archive/`（gitignored）= 10882 原子事件 + 232 会话 + stats 每日快照（11-06 起）。
-- 回填：`scripts/migration/` 一次性导入脚本，读宿主归档 → captures 原件 + played 事件（幂等可重跑）。**先在测试实例验证，切换后在生产跑**。
+- 回填：`scripts/migration/import_songloft_behavior_archive.py`，读宿主归档 → captures 原件（sha 去重）+ played 事件（**insert-only**：已有会话键一律跳过绝不 amend——集成版可能已用更晚证据把 unknown 解析成 completed，重跑回填不得用陈旧 outcome 覆盖）。回填先于集成版首跑，checkpoint 推进到归档末端使集成版续接不重复。**已在测试实例验证，切换后在生产跑**。
+- **幂等重放的 meta 键集稳定性规则**（2026-12-20 实测教训）：amend 是合并语义，重放写入方的 meta 键集必须完整稳定（含 `migrated` 来源标记，服务写 False、回填写 True）——缺键会让对方写入的标记永远残留、每次重放都判"有变化"而无限 amend。引擎不改，写入方对齐键集。
 - 过渡期**不挂任何 cron**（D46 撤回临时 cron）：stats 全量快照已在手 + 裁剪是滑动窗口保最新 + 日志保留期长于开发周期，无丢失风险。宿主原型仅按需手动跑（幂等），作回填源与调试工具；定时能力只由 allin-one periodic 承担。
 - **push music 分支裁掉**（D45）：提取在 worker 内部，不需要外部推送通路；`sync.songloft` accepts_push 暂不开（双向门，外部客户端出现再开）。`append_event` 不校验 meta 键（RECORD_META_FIELDS 是声明性登记），outcome/context/device 取值校验在服务层入口做。
 

@@ -442,6 +442,9 @@ def extract(db: Session, source, on_progress=None) -> dict:
             "device": s.get("device") or "unknown",
             "context": ({"type": "playlist", "key": str(s["playlist_id"])}
                         if s.get("playlist_id") else None),
+            # 幂等重放要求 meta 键集稳定：amend 是合并语义，缺键会让回填的 migrated=true
+            # 永远残留、每次重放都判"有变化"而无限 amend。显式声明来源，键集与回填对齐。
+            "migrated": False,
         }
         ev = append_event(
             db, cid, "played", origin=ORIGIN,

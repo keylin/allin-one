@@ -174,6 +174,7 @@ build_image() {
 
 # ---- 重启 + 迁移 + 健康检查 ----
 restart_services() {
+    ensure_songloft_mounts
     info "重建容器..."
     (cd "$DEPLOY_DIR" && $DC up -d)
     ok "容器已更新"
@@ -221,8 +222,49 @@ PYEOF
     ok "代码卷挂载注入完成"
 }
 
+# 幂等确保 scheduled worker 有 Songloft 行为提取所需的两个只读挂载（D45/D47）。
+# 最小权限：只挂 logs 与 stats 两个子目录，不挂整个 /opt/songloft/data（含密钥的 db 不暴露）。
+# 只注入 allin-worker-scheduled（提取任务跑在 scheduled 队列）；宿主目录不存在则跳过并警告，
+# 任务会按 D47 契约显式失败进健康判定，不静默。
+ensure_songloft_mounts() {
+    local cf="$DEPLOY_DIR/$COMPOSE_FILE"
+    if grep -q "/songloft/logs:ro" "$cf"; then
+        return 0
+    fi
+    if [ ! -d /opt/songloft/data/logs ] || [ ! -d /opt/songloft/data/jsplugins_data/stats/data ]; then
+        warn "Songloft 日志/stats 目录不存在，跳过挂载注入（行为提取任务将显式失败直至就绪）"
+        return 0
+    fi
+    warn "注入 Songloft 只读挂载到 $cf（先备份 .pre-songloft-mounts.bak）"
+    cp "$cf" "$cf.pre-songloft-mounts.bak"
+    python3 - "$cf" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
+lines = open(p).read().split("\n")
+out, cur, done = [], None, False
+for ln in lines:
+    m = re.match(r"^    container_name: (\S+)\s*$", ln)
+    if m:
+        cur = m.group(1)
+    out.append(ln)
+    if re.match(r"^    volumes:\s*$", ln) and cur == "allin-worker-scheduled" and not done:
+        out.append("      - /opt/songloft/data/logs:/songloft/logs:ro")
+        out.append("      - /opt/songloft/data/jsplugins_data/stats/data:/songloft/stats:ro")
+        done = True
+open(p, "w").write("\n".join(out))
+print(f"songloft mounts injected: {done}")
+PYEOF
+    if ! (cd "$DEPLOY_DIR" && $DC config >/dev/null 2>&1); then
+        err "注入后 compose 解析失败，回滚"
+        mv "$cf.pre-songloft-mounts.bak" "$cf"
+        exit 1
+    fi
+    ok "Songloft 只读挂载注入完成"
+}
+
 quick_restart() {
     ensure_code_mounts
+    ensure_songloft_mounts
     info "增量重启应用容器（代码经只读卷挂载，跳过镜像构建）..."
     (cd "$DEPLOY_DIR" && $DC up -d --no-deps --force-recreate $APP_SERVICES)
     ok "应用容器已更新"
