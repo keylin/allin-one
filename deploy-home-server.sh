@@ -237,23 +237,35 @@ ensure_songloft_mounts() {
     fi
     warn "注入 Songloft 只读挂载到 $cf（先备份 .pre-songloft-mounts.bak）"
     cp "$cf" "$cf.pre-songloft-mounts.bak"
-    python3 - "$cf" <<'PYEOF'
+    # 按 compose 服务名匹配（不依赖 container_name——测试实例容器名与生产不同）
+    if ! python3 - "$cf" <<'PYEOF'
 import re, sys
 p = sys.argv[1]
 lines = open(p).read().split("\n")
-out, cur, done = [], None, False
+out, cur, done, in_services = [], None, False, False
 for ln in lines:
-    m = re.match(r"^    container_name: (\S+)\s*$", ln)
-    if m:
+    if re.match(r"^\S", ln):
+        in_services = ln.startswith("services:")
+        cur = None
+    m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", ln)
+    if m and in_services:
         cur = m.group(1)
     out.append(ln)
     if re.match(r"^    volumes:\s*$", ln) and cur == "allin-worker-scheduled" and not done:
         out.append("      - /opt/songloft/data/logs:/songloft/logs:ro")
         out.append("      - /opt/songloft/data/jsplugins_data/stats/data:/songloft/stats:ro")
         done = True
+if not done:
+    print("ERROR: 未找到 allin-worker-scheduled 服务的 volumes 块", file=sys.stderr)
+    sys.exit(1)
 open(p, "w").write("\n".join(out))
-print(f"songloft mounts injected: {done}")
+print("songloft mounts injected: True")
 PYEOF
+    then
+        err "挂载注入失败（未找到目标服务块），回滚"
+        mv "$cf.pre-songloft-mounts.bak" "$cf"
+        exit 1
+    fi
     if ! (cd "$DEPLOY_DIR" && $DC config >/dev/null 2>&1); then
         err "注入后 compose 解析失败，回滚"
         mv "$cf.pre-songloft-mounts.bak" "$cf"
