@@ -87,6 +87,7 @@ const res = await listSources({ page: 1, page_size: 20 })  // res = {code, data,
 | /ebook            | EbookView.vue        | 书架管理（侧栏·图书馆） |
 | /ebook/:id        | ebook-detail-view.vue | 书籍详情         |
 | /films            | FilmsView.vue        | 影视资料库（侧栏·影视库） |
+| /music            | MusicView.vue        | 音乐资料库（侧栏·内容库，D43） |
 | /sources          | SourcesView.vue      | 数据源管理：采集源 + 同步源双页签（侧栏·数据源，D40） |
 | /settings         | SettingsView.vue     | 设置（侧栏底栏·设置，与登录/登出并列，D40） |
 
