@@ -28,7 +28,12 @@ from app.services.sync.songloft import SongloftClient
 
 logger = logging.getLogger(__name__)
 
-EDITABLE_FIELDS = ("title", "artist", "album", "year", "genre", "track")
+# 2026-12-20 实测：Songloft PUT /songs/{id} 只持久化 title/artist/album，
+# year/genre/track/style 等静默忽略；且对这三个字段是全集替换语义——payload 缺哪个清哪个
+# （探测事故教训：逐字段还原把 artist/album 清空过，已修复）。
+# 因此：① 可编辑范围收敛到三字段（其余只读，深度编辑用 Songloft 自带页面，D48 分工）；
+# ② 写穿永远三字段全集发送（当前值 + 变更），绝不只发变更字段。
+EDITABLE_FIELDS = ("title", "artist", "album")
 
 
 class ManagementError(Exception):
@@ -95,14 +100,6 @@ async def edit_meta(db: Session, item: ContentItem, fields: dict) -> dict:
         raw["artist"] = payload["artist"]
     if "album" in payload:
         raw["album"] = payload["album"]
-    if "year" in payload:
-        y = payload["year"]
-        raw["year"] = y
-        item.published_at = datetime(int(y), 1, 1) if isinstance(y, int) and y > 0 else None
-    if "genre" in payload:
-        raw["genre"] = payload["genre"]
-    if "track" in payload:
-        raw["track"] = payload["track"]
     item.raw_data = raw
     item.updated_at = utcnow()
     db.commit()

@@ -49,10 +49,8 @@ watch(() => [props.visible, props.contentId], async ([vis, id]) => {
 
 function startEdit() {
   const d = detail.value
-  editDraft.value = {
-    title: d.title || '', artist: d.artist || '', album: d.album || '',
-    year: d.year || null, genre: d.genre || '', track: d.track || '',
-  }
+  // 可编辑仅 title/artist/album（Songloft PUT 实际持久化范围，D48a）；年份/风格/音轨只读
+  editDraft.value = { title: d.title || '', artist: d.artist || '', album: d.album || '' }
   editing.value = true
 }
 
@@ -61,8 +59,6 @@ async function saveMeta() {
   savingMeta.value = true
   try {
     const payload = { ...editDraft.value }
-    if (payload.year === '' || payload.year == null) delete payload.year
-    else payload.year = Number(payload.year)
     const res = await editMusicMeta(detail.value.content_id, payload)
     if (res.code === 0) {
       success(isManual.value ? '已保存' : '已保存并写穿 Songloft')
@@ -216,20 +212,8 @@ function outcomeMeta(o) {
               <span class="text-xs text-gray-500 mb-0.5 block">专辑</span>
               <input v-model="editDraft.album" class="w-full px-3 py-1.5 text-sm rounded-lg border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100" />
             </label>
-            <label class="block">
-              <span class="text-xs text-gray-500 mb-0.5 block">年份</span>
-              <input v-model="editDraft.year" type="number" class="w-full px-3 py-1.5 text-sm rounded-lg border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100" />
-            </label>
-            <label class="block">
-              <span class="text-xs text-gray-500 mb-0.5 block">风格</span>
-              <input v-model="editDraft.genre" class="w-full px-3 py-1.5 text-sm rounded-lg border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100" />
-            </label>
-            <label class="block">
-              <span class="text-xs text-gray-500 mb-0.5 block">音轨号</span>
-              <input v-model="editDraft.track" placeholder="如 2/11" class="w-full px-3 py-1.5 text-sm rounded-lg border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100" />
-            </label>
           </div>
-          <p v-if="!isManual" class="text-[11px] text-gray-400">保存将写穿 Songloft（对播放生效），物理文件不动。</p>
+          <p v-if="!isManual" class="text-[11px] text-gray-400">保存将写穿 Songloft（对播放生效），物理文件不动。年份/风格/音轨的深度编辑请用 Songloft 页面。</p>
           <div class="flex gap-2 justify-end">
             <button class="inline-flex items-center gap-1 px-3 py-1.5 text-xs rounded-lg border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 transition-all" @click="editing = false">
               <X class="w-3 h-3" /> 取消

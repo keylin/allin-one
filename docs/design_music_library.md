@@ -255,6 +255,29 @@ GET  /api/music/stats          计数（页面头部）
 
 MCP（2026-12-20 实测修正）：**复用 v2 通用工具**——`list_items(kind="music")` / `search_items` / `mark_items` 已支持音乐领域（v2 已将影视专属工具收敛进通用工具，不再新增 list_music/search_music/mark_music）；新增 `get_music_signals(window_days, content_id)` 读时信号工具。music 专属 list 分支（artist/album 分面过滤进 MCP）为双向门，推迟。`get_system_health` 输出含 periodic_tasks 新鲜度判定（D47）。
 
+### 7.1 基本曲库管理（D48：写穿源层 + 记录层，数据双向对齐）
+
+用户定范围：基本管理即可，完整功能用 Songloft 自带页面，数据保持同步对齐。
+
+**写穿源层**（`services/songloft_manage.py`，凭证复用 sync.songloft 源绑定）：
+```
+PUT    /api/music/{id}/meta        元数据编辑（仅 title/artist/album，D48a 实测范围）→ Songloft PUT /songs/{id} 三字段全集 + 本地即时更新
+POST   /api/music/{id}/remove      从曲库移除 → batch-delete {ids:[songloft_id], delete_files:false} → 本地 in_library=false（历史事件保留）
+POST   /api/music/batch-remove     批量移除（同上）
+GET    /api/music/playlists        歌单列表（只读视图：normal 歌单 + 曲数；radio 只读展示）
+GET    /api/music/playlists/{pid}/songs  歌单成员（只读）
+```
+**记录层**：
+```
+POST   /api/music/manual           手工添加骨架（title 必填 + artist/album/year 可选）→ user.music 源，external_id=manual:<uuid5>
+DELETE /api/music/manual/{id}      删除手工记录（仅限 raw_data.source=manual，级联事件；同步记录拒绝）
+```
+**红线**：永不 delete_files:true、永不调 organize（物理文件操作留宿主机/Songloft UI）。
+**Songloft PUT 语义（D48a 实测）**：只持久化 title/artist/album，其余字段静默忽略；全集替换——payload 缺哪个可写字段清哪个，title 必填。写穿永远三字段全集发送（当前值+变更）。年份/风格/音轨深度编辑用 Songloft 自带页面。
+**对齐**：Songloft UI 改动经 30 分钟同步回灌；allin-one 写穿后即时更新本地不等回灌；手工记录 manual:* 命名空间不与同步冲突。
+**歌单写入服务**（创建/加歌/排序/删除）Phase 2 推荐写回时建，本期只读。
+前端：抽屉编辑表单 + 移除按钮（二次确认）、手工添加弹窗、歌单页签（只读列表+成员）。
+
 ---
 
 ## 8. 实施顺序（D44：分支隔离验证，实测通过才切换正式版本）

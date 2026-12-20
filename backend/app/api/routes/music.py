@@ -166,12 +166,10 @@ def music_signals(
 # ---- 基本曲库管理（D48：写穿源层 + 记录层；红线见 songloft_manage）----
 
 class MetaEditRequest(BaseModel):
+    # 可写范围 = Songloft PUT 实际持久化的三字段（实测 year/genre/track 被静默忽略，D48a）
     title: str | None = None
     artist: str | None = None
     album: str | None = None
-    year: int | None = None
-    genre: str | None = None
-    track: str | None = None
 
 
 class ManualCreateRequest(BaseModel):
