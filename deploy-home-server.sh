@@ -55,10 +55,26 @@ check_env() {
     [ -f "$DEPLOY_DIR/.env" ] || { err "缺少 $DEPLOY_DIR/.env"; exit 1; }
 }
 
+# ---- 生产分支闸（开发部署同机，防功能分支误推生产）----
+# 开发工作树即部署源，同机没有物理隔离。目标为生产目录（/opt/allin-one）时强制 main 分支；
+# 测试实例（DEPLOY_DIR 指向别处）放行任意分支。status/logs 不经 sync_source，不受影响。
+guard_prod_branch() {
+    [ "$DEPLOY_DIR" = "/opt/allin-one" ] || return 0
+    local branch
+    branch=$(git -C "$SRC_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null) || {
+        err "生产部署须在 git 仓库内且能解析分支（当前无法读取）"; exit 1;
+    }
+    if [ "$branch" != "main" ]; then
+        err "生产部署必须从 main 分支，当前在 '$branch'。先合并到 main 再部署；测试实例请用 DEPLOY_DIR 指向非生产目录。"
+        exit 1
+    fi
+}
+
 # ---- 同步源码 ----
 # --delete 让生产目录成为仓库的镜像（仓库里删掉的文件也从生产删掉）；
 # 机器本地文件（.env、compose、证书、数据、备份还原目录）全部排除，不受影响
 sync_source() {
+    guard_prod_branch
     info "同步源码 $SRC_DIR -> $DEPLOY_DIR ..."
     local changed
     changed=$(rsync -ai --delete \
