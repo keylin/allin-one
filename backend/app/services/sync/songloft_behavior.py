@@ -282,11 +282,14 @@ def _save_checkpoint(db: Session, cp: dict):
     db.commit()
 
 
-def _load_working_events(days: int | None = None) -> list[dict]:
-    """读工作 jsonl（全部或近 N 天）。原子事件是不可再生原料的本地副本，固化后仍在 captures。"""
+def _load_working_events(days: int | None = None, *, since_day: str | None = None) -> list[dict]:
+    """读工作 jsonl（全部、近 N 天或自 since_day YYYY-MM-DD 起）。
+    原子事件是不可再生原料的本地副本，固化后仍在 captures。"""
     files = sorted(_work_dir().glob("events-*.jsonl"))
-    if days is not None:
+    cutoff = since_day
+    if cutoff is None and days is not None:
         cutoff = (utcnow() - timedelta(days=days)).strftime("%Y-%m-%d")
+    if cutoff is not None:
         files = [f for f in files if f.stem >= f"events-{cutoff}"]
     events = []
     for f in files:
@@ -332,8 +335,17 @@ def extract(db: Session, source, on_progress=None) -> dict:
     captured_log_days = set(cp.get("captured_log_days") or [])
     captured_event_days = set(cp.get("captured_event_days") or [])
 
+    # 重建与去重窗口下界：首跑读全量；增量跑取 min(常规 4 天窗口, checkpoint 前一天)
+    # 防止回填距今 >4 天或 worker 停机数日恢复时，日志虽已解析却在会话重建阶段被 4 天窗口截断漏写
+    if first_run:
+        emit_since_day = None
+    else:
+        default_since = (utcnow() - timedelta(days=SESSION_EMIT_WINDOW_DAYS + 1)).strftime("%Y-%m-%d")
+        cp_since = (_parse_dt(last_log_ts) - timedelta(days=1)).strftime("%Y-%m-%d")
+        emit_since_day = min(default_since, cp_since)
+
     new_events: list[dict] = []
-    seen = {e["hash"] for e in _load_working_events(days=3)}
+    seen = {e["hash"] for e in _load_working_events(since_day=emit_since_day)}
     unparsed = 0
     captures_new = 0
 
@@ -412,8 +424,8 @@ def extract(db: Session, source, on_progress=None) -> dict:
     _append_working_events(new_events)
     db.commit()
 
-    # 会话重建 + played 事件（幂等）。首跑全量；增量只重放近 N 天（append_event 幂等兜底重叠）
-    work_events = _load_working_events(days=None if first_run else SESSION_EMIT_WINDOW_DAYS + 1)
+    # 会话重建 + played 事件（幂等）。覆盖 emit_since_day 以来全部工作事件（含跨多日回填/恢复缺口）
+    work_events = _load_working_events(since_day=emit_since_day)
     sessions = rebuild_sessions(work_events)
     items = {
         it.external_id: it.id

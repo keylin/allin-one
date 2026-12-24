@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 # 因此：① 可编辑范围收敛到三字段（其余只读，深度编辑用 Songloft 自带页面，D48 分工）；
 # ② 写穿永远三字段全集发送（当前值 + 变更），绝不只发变更字段。
 EDITABLE_FIELDS = ("title", "artist", "album")
+MANUAL_EDITABLE_FIELDS = ("title", "artist", "album", "year", "genre")
 
 
 class ManagementError(Exception):
@@ -71,12 +72,53 @@ def _songloft_id(item: ContentItem) -> int:
 
 
 async def edit_meta(db: Session, item: ContentItem, fields: dict) -> dict:
-    """元数据编辑：写穿 Songloft PUT /songs/{id} + 本地即时更新。"""
+    """元数据编辑：同步条目写穿 Songloft PUT /songs/{id} + 本地即时更新；手工记录仅更新本地记录层（D48/D48a）。"""
     if item.kind != ContentKind.MUSIC.value:
         raise ManagementError("不是音乐条目", 400)
+    is_manual = (item.raw_data or {}).get("source") == "manual"
+    if is_manual:
+        payload = {k: v for k, v in fields.items() if k in MANUAL_EDITABLE_FIELDS}
+        if not payload:
+            raise ManagementError("无可编辑字段", 400)
+        raw = dict(item.raw_data or {})
+        new_title = (payload["title"] if "title" in payload else item.title or "").strip()
+        if not new_title:
+            raise ManagementError("标题必填", 400)
+        new_artist = (payload["artist"].strip() if "artist" in payload and payload["artist"] else (raw.get("artist") or "") if "artist" not in payload else "")
+        new_album = (payload["album"].strip() if "album" in payload and payload["album"] else (raw.get("album") or "") if "album" not in payload else "")
+        new_key = hashlib.sha256(f"{new_title}|{new_artist}|{new_album}".encode()).hexdigest()[:32]
+        new_ext = f"manual:{new_key}"
+        if new_ext != item.external_id:
+            conflict = db.query(ContentItem).filter(
+                ContentItem.kind == ContentKind.MUSIC.value,
+                ContentItem.external_id == new_ext,
+                ContentItem.id != item.id,
+            ).first()
+            if conflict:
+                raise ManagementError("同名同艺人同专辑的手工记录已存在", 409)
+            item.external_id = new_ext
+        item.title = new_title
+        item.author = new_artist or None
+        raw["artist"] = new_artist or None
+        raw["album"] = new_album or None
+        if "year" in payload:
+            yr = payload["year"]
+            yr_int = int(yr) if isinstance(yr, int) and yr > 0 else None
+            raw["year"] = yr_int
+            item.published_at = datetime(yr_int, 1, 1) if yr_int else None
+        if "genre" in payload:
+            raw["genre"] = (payload["genre"] or "").strip() or None
+        item.raw_data = raw
+        item.updated_at = utcnow()
+        db.commit()
+        logger.info(f"[music_manage] 手工记录元数据更新 {item.id} fields={list(payload)}")
+        return {"content_id": item.id, "updated": list(payload), "write_through": False}
+
     payload = {k: v for k, v in fields.items() if k in EDITABLE_FIELDS and v is not None}
     if not payload:
         raise ManagementError("无可编辑字段", 400)
+    if "title" in payload and not payload["title"].strip():
+        raise ManagementError("标题必填", 400)
     sid = _songloft_id(item)
     client = _get_client(db)
     try:
@@ -104,7 +146,7 @@ async def edit_meta(db: Session, item: ContentItem, fields: dict) -> dict:
     item.updated_at = utcnow()
     db.commit()
     logger.info(f"[music_manage] 元数据写穿 songloft:{sid} fields={list(payload)}")
-    return {"content_id": item.id, "updated": list(payload)}
+    return {"content_id": item.id, "updated": list(payload), "write_through": True}
 
 
 async def remove_items(db: Session, items: list[ContentItem]) -> dict:

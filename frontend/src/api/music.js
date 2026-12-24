@@ -54,8 +54,13 @@ export function getPlaylistSongs(pid) {
   return api.get(`/music/playlists/${pid}/songs`)
 }
 
+export function setupMusicSync() {
+  return api.post('/sync/setup', { source_type: 'sync.songloft' })
+}
+
 export const MUSIC_SORT_OPTIONS = [
   { value: 'last_played', label: '最近播放' },
+  { value: 'play_count', label: '播放最多' },
   { value: 'added', label: '最近添加' },
   { value: 'title', label: '标题' },
   { value: 'artist', label: '艺人' },

@@ -45,6 +45,7 @@ _sync_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 _PLATFORM_NAMES = {
     SourceType.SYNC_EMBY.value: "Emby",
+    SourceType.SYNC_SONGLOFT.value: "Songloft",
     SourceType.SYNC_BILIBILI.value: "Bilibili",
     SourceType.SYNC_WECHAT_READ.value: "微信读书",
     SourceType.SYNC_APPLE_BOOKS.value: "Apple Books",
@@ -147,6 +148,17 @@ def get_sync_status(db: Session = Depends(get_db)):
                 or 0
             )
             stats["in_emby"] = in_emby
+        elif plugin["category"] == "music":
+            in_songloft = (
+                db.query(func.count(ContentItem.id))
+                .filter(
+                    ContentItem.kind == "music",
+                    ContentItem.raw_data["songloft"]["in_library"].astext == "true",
+                )
+                .scalar()
+                or 0
+            )
+            stats["in_songloft"] = in_songloft
 
         last_sync = last_sync_map.get(source.id)
         if last_sync is None and plugin["sync_mode"] == "script":

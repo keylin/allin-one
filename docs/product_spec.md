@@ -105,7 +105,7 @@ Allin-One 是 AI 驱动的个人思维训练系统。它从海量信息源中自
 | 同步 | `sync.twitter` | Twitter/X 推文同步 | Twitter 推文数据同步 | Fountain |
 | 记录 | `user.note` | 日常笔记 | 用户手动输入 | 直接 POST API |
 | 记录 | `user.film` | 手工影片 | 影视资料库手工/agent 添加 | `POST /api/films` |
-| 记录 | `user.music` | 手工音乐 | 音乐资料库手工归属容器（添加流程未实现） | — |
+| 记录 | `user.music` | 手工音乐 | 音乐资料库手工归属容器（记录盘上没有但听过的音乐，D48） | `POST /api/music/manual` |
 | 记录 | `system.notification` | 系统消息 | 系统通知 | 系统生成 |
 
 **关键设计**: 没有 `video_bilibili` / `video_youtube` 等类型。B站/YouTube 视频通过 `rss.hub` 数据源发现新内容，再由流水线中的 `localize_media` 步骤处理。`sync.*` 类型通过外部脚本获取平台数据后推送到同步 API。
@@ -488,7 +488,7 @@ ContentItem 不再有 `media_type` 字段。媒体通过 `MediaItem` 一对多�
 | `/library` | 文档库（侧栏·内容库） | 永久留存深度文章与文档（收藏晋升 + Markdown 导入） |
 | `/ebook` | 图书馆（侧栏·内容库） | 个人书架与详情 |
 | `/films` | 影视库（侧栏·内容库） | 观影记录库（Emby 同步 + 手工标记） |
-| `/music` | 音乐库（侧栏·内容库） | 曲库浏览（Songloft 同步）+ 播放事实/逐次收听事件 + 收藏/评分/标签（D43） |
+| `/music` | 音乐库（侧栏·内容库） | 曲库浏览（Songloft 同步）+ 播放事实/逐次收听事件 + 收藏/评分/标签 + 基本曲库管理与歌单只读视图（D43/D48） |
 | `/sources` | 数据源（侧栏·管理） | 采集源 CRUD/导入导出 + 同步源对账与凭证换绑（`/sync` 重定向至 `?tab=sync`） |
 | `/settings` | 设置（侧栏底栏） | API Key、过滤器、平台凭证、保留策略（与登录/登出并列） |
 

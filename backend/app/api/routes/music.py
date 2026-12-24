@@ -26,12 +26,26 @@ from pydantic import BaseModel
 
 router = APIRouter()
 
+_PLAY_COUNT_EXPR = sa.literal_column(
+    "COALESCE(("
+    "SELECT SUM((elem->>'play_count')::int) "
+    "FROM jsonb_array_elements("
+    "CASE WHEN jsonb_typeof(content_items.raw_data->'songloft'->'contexts') = 'array' "
+    "THEN content_items.raw_data->'songloft'->'contexts' ELSE '[]'::jsonb END"
+    ") AS elem"
+    "), 0)"
+)
+
 # 每个排序都以唯一键 id 收尾：排序键有并列（同名曲目/同艺人/大量 null last_played）时，
 # PG 对并列行的顺序跨 LIMIT/OFFSET 查询不保证稳定，翻页会重复/丢条（2026-12-20 实测复现）。
 _SORTS = {
     "last_played": lambda q: q.order_by(
         ContentItem.raw_data["songloft"]["last_played_at"].astext.desc().nulls_last(),
         ContentItem.title.asc(), ContentItem.id.asc()),
+    "play_count": lambda q: q.order_by(
+        _PLAY_COUNT_EXPR.desc(),
+        ContentItem.raw_data["songloft"]["last_played_at"].astext.desc().nulls_last(),
+        ContentItem.id.asc()),
     "added": lambda q: q.order_by(ContentItem.collected_at.desc(), ContentItem.id.desc()),
     "title": lambda q: q.order_by(ContentItem.title.asc(), ContentItem.id.asc()),
     "artist": lambda q: q.order_by(
@@ -166,10 +180,12 @@ def music_signals(
 # ---- 基本曲库管理（D48：写穿源层 + 记录层；红线见 songloft_manage）----
 
 class MetaEditRequest(BaseModel):
-    # 可写范围 = Songloft PUT 实际持久化的三字段（实测 year/genre/track 被静默忽略，D48a）
+    # 同步曲目可写范围 = Songloft PUT 实际持久化的三字段（D48a）；手工记录额外支持 year/genre 本地编辑
     title: str | None = None
     artist: str | None = None
     album: str | None = None
+    year: int | None = None
+    genre: str | None = None
 
 
 class ManualCreateRequest(BaseModel):
@@ -194,7 +210,7 @@ async def edit_music_meta(content_id: str, body: MetaEditRequest, db: Session = 
     if not item or item.kind != ContentKind.MUSIC.value:
         return error_response(404, "曲目不存在")
     try:
-        data = await manage.edit_meta(db, item, body.model_dump(exclude_none=True))
+        data = await manage.edit_meta(db, item, body.model_dump(exclude_unset=True))
     except manage.ManagementError as e:
         return _manage_err(e)
     return {"code": 0, "data": data, "message": "ok"}

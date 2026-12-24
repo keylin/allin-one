@@ -61,6 +61,8 @@ def main():
     })
     check("凭证创建", cred.get("code") == 0, str(cred)[:120])
     cred_id = cred["data"]["id"] if cred.get("code") == 0 else None
+    chk = api("POST", f"/api/credentials/{cred_id}/check")
+    check("凭证在线检测通过", chk.get("code") == 0 and chk.get("data", {}).get("valid") is True, str(chk)[:120])
     link = api("POST", "/api/sync/link-credential", {"source_type": "sync.songloft", "credential_id": cred_id})
     check("凭证绑定", link.get("code") == 0, str(link)[:120])
 
@@ -91,9 +93,27 @@ def main():
     check("曲目 2154 / 播放事件>0 / 收藏 2", stats["tracks_total"] == 2154 and stats["played_events"] >= 0 and stats["favorited"] == 2, str(stats))
     feed_after = api("GET", "/api/content?page_size=1")["total"]
     check("FEED_SCOPE 基线不变（music 不进信息流）", feed_before == feed_after, f"{feed_before} -> {feed_after}")
+    sync_st = api("GET", "/api/sync/status")["data"]["plugins"]
+    sl_plug = next((p for p in sync_st if p["source_type"] == "sync.songloft"), {})
+    check("同步面板 stats 含 in_songloft=2154", sl_plug.get("stats", {}).get("in_songloft") == 2154, str(sl_plug.get("stats")))
 
-    # 4. 回填（一次性容器，测试库）
+    # 3b. play_count 排序 + 手工记录 CRUD（含编辑元数据契约）
+    top_played = api("GET", "/api/music/?sort=play_count&page_size=5")["data"]
+    pcs = [t["play_count"] for t in top_played]
+    check("play_count 排序单调递减", pcs == sorted(pcs, reverse=True) and (pcs[0] > 0 if pcs else False), str(pcs))
+    m_create = api("POST", "/api/music/manual", {"title": "__验收手工曲目__", "artist": "测试艺人", "year": 2020})
+    check("手工记录创建", m_create.get("code") == 0, str(m_create)[:120])
+    if m_create.get("code") == 0:
+        mid = m_create["data"]["content_id"]
+        m_edit = api("PUT", f"/api/music/{mid}/meta", {"title": "__验收手工曲目v2__", "year": 2024, "genre": "Ambient"})
+        m_det = api("GET", f"/api/music/{mid}")["data"]
+        check("手工记录元数据编辑（含 year/genre）", m_edit.get("code") == 0 and m_det.get("year") == 2024 and m_det.get("genre") == "Ambient", str(m_edit)[:120])
+        m_del = api("DELETE", f"/api/music/manual/{mid}")
+        check("手工记录删除", m_del.get("code") == 0, str(m_del)[:120])
+
+    # 4. 回填（一次性容器，测试库，挂载测试实例 data 卷防止 captures blob 悬空）
     p = docker("run", "--rm", "--network", "music-test-network",
+               "-v", "/opt/allin-one-music-test/data:/app/data",
                "-v", "/root/workspace/the-one/allin-one/backend:/app",
                "-v", "/root/workspace/the-one/allin-one/scripts/migration/import_songloft_behavior_archive.py:/import.py:ro",
                "-v", "/root/workspace/the-one/project/家庭网络/scripts/music-lib/behavior-archive:/archive:ro",
@@ -130,6 +150,16 @@ def main():
     h = docker("exec", "music-test-app", "python3", "-c",
                "import json; from datetime import timedelta; from app.core.database import SessionLocal; from app.core.time import utcnow; from app.services.system_health import system_health; db=SessionLocal(); print(json.dumps(system_health(db, utcnow()-timedelta(days=1))['periodic_tasks']))")
     check("periodic_tasks 无问题", h.returncode == 0 and '"problems": []' in h.stdout, h.stdout[-200:] if h.returncode == 0 else h.stderr[-200:])
+    # 音乐域 blobs 引用完整性（排除测试库导入生产 pg_dump 时未拷的旧 Emby blobs）
+    vb = docker("exec", "music-test-app", "python3", "-c",
+                "import json; from app.core.database import SessionLocal; "
+                "from app.models.content import Asset, Capture, ContentItem, SourceConfig; "
+                "from app.services.blob_store import blob_file_path; "
+                "db=SessionLocal(); "
+                "ma=[a.id for a in db.query(Asset).join(ContentItem, ContentItem.id==Asset.content_id).filter(ContentItem.kind=='music', Asset.state=='landed', Asset.path.isnot(None)).all() if not blob_file_path(a.path).is_file()]; "
+                "mc=[c.id for c in db.query(Capture).join(SourceConfig, SourceConfig.id==Capture.source_id).filter(SourceConfig.source_type=='sync.songloft').all() if not blob_file_path(c.sha256).is_file()]; "
+                "print(json.dumps({'ok': not (ma or mc), 'missing_assets': ma, 'missing_captures': mc}))")
+    check("音乐域 blobs 引用完整性（无悬空 captures/assets）", vb.returncode == 0 and '"ok": true' in vb.stdout, vb.stdout[-200:] if vb.returncode == 0 else vb.stderr[-200:])
 
     # 7. 缺挂载显式失败（一次性容器不挂 songloft 目录）
     m = docker("run", "--rm", "--network", "music-test-network",

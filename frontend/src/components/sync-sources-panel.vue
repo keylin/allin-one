@@ -1,6 +1,6 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
-import { getSyncStatus, setupEbookSync, setupVideoSync, setupFilmSync, linkCredential } from '@/api/sync'
+import { getSyncStatus, setupEbookSync, setupVideoSync, setupFilmSync, setupMusicSync, linkCredential } from '@/api/sync'
 import { useSyncRun } from '@/composables/useSyncRun'
 import { listCredentials } from '@/api/credentials'
 import { formatTimeShort } from '@/utils/time'
@@ -57,6 +57,12 @@ const PLUGIN_META = {
     color: 'violet',
     platform: 'emby',
     setupFn: () => setupFilmSync(),
+    commands: () => [],
+  },
+  'sync.songloft': {
+    color: 'indigo',
+    platform: 'songloft',
+    setupFn: () => setupMusicSync(),
     commands: () => [],
   },
 }
@@ -240,6 +246,7 @@ function getIconColor(plugin) {
     emerald: 'text-emerald-600',
     pink: 'text-pink-500',
     violet: 'text-violet-600',
+    indigo: 'text-indigo-600',
   }
   return colorMap[meta?.color] || 'text-slate-600'
 }
@@ -320,12 +327,15 @@ onMounted(() => {
                 <svg v-else-if="plugin.source_type === 'sync.emby'" class="w-[18px] h-[18px]" :class="getIconColor(plugin)" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
                   <rect x="2" y="4" width="20" height="16" rx="2" /><path d="M2 8h20M7 4v16M17 4v16" />
                 </svg>
+                <svg v-else-if="plugin.source_type === 'sync.songloft'" class="w-[18px] h-[18px]" :class="getIconColor(plugin)" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M9 9l10.5-3m0 6.553v3.75a2.25 2.25 0 01-1.632 2.163l-1.32.377a1.803 1.803 0 11-.99-3.467l2.31-.66a2.25 2.25 0 001.632-2.163zm0 0V2.25L9 5.25v10.303m0 0v3.75a2.25 2.25 0 01-1.632 2.163l-1.32.377a1.803 1.803 0 01-.99-3.467l2.31-.66A2.25 2.25 0 009 15.553z" />
+                </svg>
               </div>
               <div class="min-w-0">
                 <div class="flex items-center gap-2">
                   <h3 class="font-semibold text-sm text-gray-900">{{ plugin.name }}</h3>
-                  <span class="px-1.5 py-0.5 rounded text-[10px] font-medium" :class="plugin.category === 'ebook' ? 'bg-indigo-50 text-indigo-400' : plugin.category === 'film' ? 'bg-violet-50 text-violet-500' : 'bg-pink-50 text-pink-400'">
-                    {{ plugin.category === 'ebook' ? '电子书' : plugin.category === 'film' ? '影视' : '视频' }}
+                  <span class="px-1.5 py-0.5 rounded text-[10px] font-medium" :class="plugin.category === 'ebook' ? 'bg-indigo-50 text-indigo-400' : plugin.category === 'film' ? 'bg-violet-50 text-violet-500' : plugin.category === 'music' ? 'bg-indigo-50 text-indigo-600' : 'bg-pink-50 text-pink-400'">
+                    {{ plugin.category === 'ebook' ? '电子书' : plugin.category === 'film' ? '影视' : plugin.category === 'music' ? '音乐' : '视频' }}
                   </span>
                   <span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-50 text-slate-400">
                     {{ plugin.sync_mode === 'script' ? '脚本' : '在线' }}
@@ -354,6 +364,10 @@ onMounted(() => {
             <span v-if="plugin.stats.in_emby != null" class="flex items-center gap-1">
               <span class="text-gray-500">{{ plugin.stats.in_emby }} 在库</span>
               <router-link to="/films" class="text-indigo-400 hover:text-indigo-600 transition-colors">查看影视库</router-link>
+            </span>
+            <span v-if="plugin.stats.in_songloft != null" class="flex items-center gap-1">
+              <span class="text-gray-500">{{ plugin.stats.in_songloft }} 在库</span>
+              <router-link to="/music" class="text-indigo-400 hover:text-indigo-600 transition-colors">查看音乐库</router-link>
             </span>
             <span v-if="plugin.stats.total_annotations != null" class="flex items-center gap-1">
               <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">

@@ -67,7 +67,7 @@
 | `sync.twitter` | user | Twitter/X 推文同步 | **未实现**（`twitter` 凭证仅供 RSSHub 路由使用） |
 | `user.note` | user | 日常笔记 | 用户手动输入，通过 `/api/content/submit` 提交 |
 | `user.film` | user | 手工添加的影片 | 影视资料库手工/agent 添加的影片，经 TMDb 补元数据或片名+年份骨架 |
-| `user.music` | user | 手工音乐 | 音乐资料库手工归属容器（对齐 user.film；手工添加流程未实现，双向门） |
+| `user.music` | user | 手工音乐 | 音乐资料库手工归属容器（对齐 user.film，`POST /api/music/manual` 手工添加骨架与本地编辑/删除，D48） |
 | `file.upload` | user | 用户上传文件 | 文本/图片/文档，通过 `/api/content/upload` 上传 |
 | `system.notification` | user | 系统消息 | 系统通知 |
 

@@ -19,6 +19,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 from sqlalchemy.orm import Session
@@ -247,9 +248,20 @@ class SongloftFetcher(BaseSyncFetcher):
             },
         }
 
+    @staticmethod
+    def _cover_group_key(s: dict) -> tuple:
+        """优先按 cover_url 的 ?v=<hash> 版本哈希归并（同封面只拉一次，避免无专辑单曲/多版本封面串图）。"""
+        cu = s.get("cover_url") or ""
+        v = parse_qs(urlparse(cu).query).get("v", [None])[0]
+        if v:
+            return ("v", v)
+        if s.get("album"):
+            return ("album", s.get("album"), s.get("artist"))
+        return ("song", s.get("id"))
+
     async def _land_covers(self, db: Session, client: SongloftClient, source,
                            local: list[dict], on_progress) -> int:
-        """按 (album, artist) 分组代表拉取；每曲目一行 assets(role=cover)，字节 force_blob 共享。"""
+        """按封面版本哈希（回退专辑+艺人/单曲）分组代表拉取；每曲目一行 assets(role=cover)，字节 force_blob 共享。"""
         items = (
             db.query(ContentItem)
             .filter(ContentItem.kind == ContentKind.MUSIC.value,
@@ -269,10 +281,10 @@ class SongloftFetcher(BaseSyncFetcher):
         for s in local:
             if not s.get("cover_url"):
                 continue
-            groups.setdefault((s.get("album"), s.get("artist")), []).append(s)
+            groups.setdefault(self._cover_group_key(s), []).append(s)
 
         landed = 0
-        for (album, artist), members in groups.items():
+        for gkey, members in groups.items():
             # 组内全部已落地且 source_url 未变 → 跳过拉取
             need = []
             for s in members:
@@ -289,7 +301,7 @@ class SongloftFetcher(BaseSyncFetcher):
             try:
                 data = await client.get_bytes(rep["cover_url"])
             except httpx.HTTPError as e:
-                logger.warning(f"[songloft] 封面拉取失败 {album}/{artist}: {e}")
+                logger.warning(f"[songloft] 封面拉取失败 {gkey}: {e}")
                 continue
             for s, it in need:
                 a = register_referenced_asset(db, it.id, role="cover", source_url=s["cover_url"],
