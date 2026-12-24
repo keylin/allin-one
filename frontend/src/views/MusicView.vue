@@ -462,88 +462,87 @@ onUnmounted(() => {
           </template>
         </div>
       </div>
-
-      <div v-if="showFilters && activeTab === 'tracks'" class="p-4 rounded-2xl border border-gray-100 bg-gray-50/50 space-y-3">
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <label class="block">
-            <span class="text-xs font-medium text-gray-500 mb-1 block">艺人</span>
-            <select v-model="filterArtist" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
-              <option value="">全部</option>
-              <option v-for="a in facets?.artists || []" :key="a.value" :value="a.value">{{ a.value }} ({{ a.count }})</option>
-            </select>
-          </label>
-          <label class="block">
-            <span class="text-xs font-medium text-gray-500 mb-1 block">专辑</span>
-            <select v-model="filterAlbum" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
-              <option value="">全部</option>
-              <option v-for="a in facets?.albums || []" :key="a.value" :value="a.value">{{ a.value }} ({{ a.count }})</option>
-            </select>
-          </label>
-          <label class="block">
-            <span class="text-xs font-medium text-gray-500 mb-1 block">风格</span>
-            <select v-model="filterGenre" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
-              <option value="">全部</option>
-              <option v-for="g in facets?.genres || []" :key="g.value" :value="g.value">{{ g.value }} ({{ g.count }})</option>
-            </select>
-          </label>
-          <label class="block">
-            <span class="text-xs font-medium text-gray-500 mb-1 block">年代</span>
-            <select v-model="filterDecade" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
-              <option value="">全部</option>
-              <option v-for="d in facets?.decades || []" :key="d.value" :value="String(d.value)">{{ d.value }}s ({{ d.count }})</option>
-            </select>
-          </label>
-          <label class="block">
-            <span class="text-xs font-medium text-gray-500 mb-1 block">我的标签</span>
-            <select v-model="filterTag" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
-              <option value="">全部</option>
-              <option v-for="t in facets?.tags || []" :key="t.value" :value="t.value">{{ t.value }} ({{ t.count }})</option>
-            </select>
-          </label>
-          <label class="block">
-            <span class="text-xs font-medium text-gray-500 mb-1 block">最低评分</span>
-            <select v-model="filterMinRating" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
-              <option value="">不限</option>
-              <option value="1">已评分 ({{ facets?.counts?.rated ?? 0 }})</option>
-              <option value="6">≥ 3 星</option>
-              <option value="8">≥ 4 星</option>
-              <option value="9">≥ 4.5 星</option>
-            </select>
-          </label>
-          <label class="block">
-            <span class="text-xs font-medium text-gray-500 mb-1 block">库状态 / 来源</span>
-            <select v-model="filterScope" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
-              <option value="">全部</option>
-              <option value="in_library">在库 ({{ facets?.counts?.in_library ?? 0 }})</option>
-              <option value="removed">已不在库 ({{ facets?.counts?.removed ?? 0 }})</option>
-              <option value="manual">手工记录 ({{ facets?.counts?.manual ?? 0 }})</option>
-            </select>
-          </label>
-        </div>
-        <div class="flex items-center gap-2">
-          <button
-            class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full border transition-all duration-200"
-            :class="filterFavorited ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'"
-            @click="filterFavorited = !filterFavorited"
-          >
-            <Heart class="w-3.5 h-3.5" :class="filterFavorited ? 'fill-rose-500 text-rose-500' : ''" />
-            只看收藏
-          </button>
-          <button
-            v-if="activeFilterCount"
-            class="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-gray-500 hover:text-gray-700 transition-colors"
-            @click="clearFilters"
-          >
-            <X class="w-3.5 h-3.5" /> 清空筛选
-          </button>
-        </div>
-      </div>
     </div>
 
-    <!-- 滚动区（视图自建滚动容器，应用布局 .main-content overflow:hidden） -->
-    <div class="flex-1 overflow-y-auto">
+    <!-- 滚动区（视图自建滚动容器，应用布局 .main-content overflow:hidden；展开的筛选面板放滚动区内避免小屏挤压列表可视区） -->
+    <div class="flex-1 min-h-0 overflow-y-auto">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
         <template v-if="activeTab === 'tracks'">
+        <div v-if="showFilters" class="mb-4 p-3.5 rounded-2xl border border-gray-100 bg-gray-50/50 space-y-2.5">
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+            <label class="block">
+              <span class="text-xs font-medium text-gray-500 mb-1 block">艺人</span>
+              <select v-model="filterArtist" class="w-full px-2.5 py-1.5 text-xs sm:text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
+                <option value="">全部</option>
+                <option v-for="a in facets?.artists || []" :key="a.value" :value="a.value">{{ a.value }} ({{ a.count }})</option>
+              </select>
+            </label>
+            <label class="block">
+              <span class="text-xs font-medium text-gray-500 mb-1 block">专辑</span>
+              <select v-model="filterAlbum" class="w-full px-2.5 py-1.5 text-xs sm:text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
+                <option value="">全部</option>
+                <option v-for="a in facets?.albums || []" :key="a.value" :value="a.value">{{ a.value }} ({{ a.count }})</option>
+              </select>
+            </label>
+            <label class="block">
+              <span class="text-xs font-medium text-gray-500 mb-1 block">风格</span>
+              <select v-model="filterGenre" class="w-full px-2.5 py-1.5 text-xs sm:text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
+                <option value="">全部</option>
+                <option v-for="g in facets?.genres || []" :key="g.value" :value="g.value">{{ g.value }} ({{ g.count }})</option>
+              </select>
+            </label>
+            <label class="block">
+              <span class="text-xs font-medium text-gray-500 mb-1 block">年代</span>
+              <select v-model="filterDecade" class="w-full px-2.5 py-1.5 text-xs sm:text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
+                <option value="">全部</option>
+                <option v-for="d in facets?.decades || []" :key="d.value" :value="String(d.value)">{{ d.value }}s ({{ d.count }})</option>
+              </select>
+            </label>
+            <label class="block">
+              <span class="text-xs font-medium text-gray-500 mb-1 block">我的标签</span>
+              <select v-model="filterTag" class="w-full px-2.5 py-1.5 text-xs sm:text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
+                <option value="">全部</option>
+                <option v-for="t in facets?.tags || []" :key="t.value" :value="t.value">{{ t.value }} ({{ t.count }})</option>
+              </select>
+            </label>
+            <label class="block">
+              <span class="text-xs font-medium text-gray-500 mb-1 block">最低评分</span>
+              <select v-model="filterMinRating" class="w-full px-2.5 py-1.5 text-xs sm:text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
+                <option value="">不限</option>
+                <option value="1">已评分 ({{ facets?.counts?.rated ?? 0 }})</option>
+                <option value="6">≥ 3 星</option>
+                <option value="8">≥ 4 星</option>
+                <option value="9">≥ 4.5 星</option>
+              </select>
+            </label>
+            <label class="block">
+              <span class="text-xs font-medium text-gray-500 mb-1 block">库状态 / 来源</span>
+              <select v-model="filterScope" class="w-full px-2.5 py-1.5 text-xs sm:text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
+                <option value="">全部</option>
+                <option value="in_library">在库 ({{ facets?.counts?.in_library ?? 0 }})</option>
+                <option value="removed">已不在库 ({{ facets?.counts?.removed ?? 0 }})</option>
+                <option value="manual">手工记录 ({{ facets?.counts?.manual ?? 0 }})</option>
+              </select>
+            </label>
+          </div>
+          <div class="flex items-center gap-2">
+            <button
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full border transition-all duration-200"
+              :class="filterFavorited ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'"
+              @click="filterFavorited = !filterFavorited"
+            >
+              <Heart class="w-3.5 h-3.5" :class="filterFavorited ? 'fill-rose-500 text-rose-500' : ''" />
+              只看收藏
+            </button>
+            <button
+              v-if="activeFilterCount"
+              class="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-gray-500 hover:text-gray-700 transition-colors"
+              @click="clearFilters"
+            >
+              <X class="w-3.5 h-3.5" /> 清空筛选
+            </button>
+          </div>
+        </div>
         <p class="text-xs text-gray-400 mb-3">
           共 {{ totalCount }} 首<span v-if="activeFilterCount || searchQuery.trim()">（已筛选）</span>
         </p>
