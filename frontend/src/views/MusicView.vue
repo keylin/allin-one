@@ -1,9 +1,9 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, toRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Music, Search, Heart, RefreshCw, SlidersHorizontal, X, Disc3, Plus, ListMusic, ArrowLeft, Radio } from 'lucide-vue-next'
+import { Music, Search, Heart, RefreshCw, SlidersHorizontal, X, Disc3, Plus, ListMusic, ArrowLeft, Radio, ExternalLink, CheckSquare, Trash2, Check } from 'lucide-vue-next'
 import { listMusic, getMusicFacets, getMusicStats, markMusic, coverUrl, MUSIC_SORT_OPTIONS,
-         listMusicPlaylists, getPlaylistSongs, createManualMusic, formatDuration } from '@/api/music'
+         listMusicPlaylists, getPlaylistSongs, createManualMusic, batchRemoveMusic, formatDuration } from '@/api/music'
 import { useSyncRun } from '@/composables/useSyncRun'
 import { useToast } from '@/composables/useToast'
 import { useScrollLock } from '@/composables/useScrollLock'
@@ -32,9 +32,18 @@ const filterArtist = ref(route.query.artist || '')
 const filterAlbum = ref(route.query.album || '')
 const filterGenre = ref(route.query.genre || '')
 const filterDecade = ref(route.query.decade || '')
+const filterTag = ref(route.query.tag || '')
+const filterMinRating = ref(route.query.min_rating || '')
+const filterScope = ref(route.query.scope || '')
 const filterFavorited = ref(route.query.favorited === '1')
 const sortBy = ref(route.query.sort || 'last_played')
 const showFilters = ref(false)
+
+// ---- 批量管理（D48 批量移除在库曲目，保留物理文件与收听历史）----
+const selectMode = ref(false)
+const selectedIds = ref(new Set())
+const confirmBatchRemove = ref(false)
+const batchRemoving = ref(false)
 
 const selectedId = ref(null)
 const drawerVisible = ref(false)
@@ -83,8 +92,65 @@ async function openPlaylist(p) {
 function switchTab(t) {
   activeTab.value = t
   selectedPlaylist.value = null
+  if (t !== 'tracks') exitSelectMode()
   syncQueryParams()
   if (t === 'playlists' && !playlists.value.length) fetchPlaylists()
+}
+
+function canBatchSelect(track) {
+  return track.in_library && track.source !== 'manual'
+}
+
+function toggleSelectMode() {
+  if (selectMode.value) exitSelectMode()
+  else {
+    selectMode.value = true
+    selectedIds.value = new Set()
+    confirmBatchRemove.value = false
+  }
+}
+
+function exitSelectMode() {
+  selectMode.value = false
+  selectedIds.value = new Set()
+  confirmBatchRemove.value = false
+}
+
+function toggleSelectTrack(track) {
+  if (!canBatchSelect(track)) return
+  const next = new Set(selectedIds.value)
+  if (next.has(track.content_id)) next.delete(track.content_id)
+  else next.add(track.content_id)
+  selectedIds.value = next
+  confirmBatchRemove.value = false
+}
+
+function selectAllVisibleInLibrary() {
+  const next = new Set(selectedIds.value)
+  for (const t of tracks.value) {
+    if (canBatchSelect(t)) next.add(t.content_id)
+  }
+  selectedIds.value = next
+}
+
+async function doBatchRemove() {
+  if (batchRemoving.value || !selectedIds.value.size) return
+  batchRemoving.value = true
+  try {
+    const res = await batchRemoveMusic([...selectedIds.value])
+    if (res.code === 0) {
+      success(`已从曲库移除 ${res.data?.removed ?? selectedIds.value.size} 首（物理文件与历史保留）`)
+      exitSelectMode()
+      reloadList()
+      fetchMeta()
+    } else {
+      showError(res.message || '批量移除失败')
+    }
+  } catch {
+    showError('批量移除失败（Songloft 不可达？）')
+  } finally {
+    batchRemoving.value = false
+  }
 }
 
 async function submitManual() {
@@ -109,7 +175,8 @@ async function submitManual() {
 
 const hasMore = computed(() => tracks.value.length < totalCount.value)
 const activeFilterCount = computed(() =>
-  [filterArtist.value, filterAlbum.value, filterGenre.value, filterDecade.value].filter(Boolean).length
+  [filterArtist.value, filterAlbum.value, filterGenre.value, filterDecade.value,
+   filterTag.value, filterMinRating.value, filterScope.value].filter(Boolean).length
   + (filterFavorited.value ? 1 : 0),
 )
 const syncState = computed(() => syncStates.value['sync.songloft'])
@@ -121,6 +188,9 @@ function buildParams() {
   if (filterAlbum.value) params.album = filterAlbum.value
   if (filterGenre.value) params.genre = filterGenre.value
   if (filterDecade.value) params.decade = Number(filterDecade.value)
+  if (filterTag.value) params.tag = filterTag.value
+  if (filterMinRating.value) params.min_rating = Number(filterMinRating.value)
+  if (filterScope.value) params.scope = filterScope.value
   if (filterFavorited.value) params.favorited = true
   return params
 }
@@ -170,6 +240,9 @@ function syncQueryParams() {
   if (filterAlbum.value) query.album = filterAlbum.value
   if (filterGenre.value) query.genre = filterGenre.value
   if (filterDecade.value) query.decade = filterDecade.value
+  if (filterTag.value) query.tag = filterTag.value
+  if (filterMinRating.value) query.min_rating = filterMinRating.value
+  if (filterScope.value) query.scope = filterScope.value
   if (filterFavorited.value) query.favorited = '1'
   if (sortBy.value !== 'last_played') query.sort = sortBy.value
   router.replace({ query }).catch(() => {})
@@ -180,7 +253,7 @@ function onSearchInput() {
   searchTimer = setTimeout(() => { syncQueryParams(); reloadList() }, 350)
 }
 
-watch([filterArtist, filterAlbum, filterGenre, filterDecade, filterFavorited, sortBy], () => {
+watch([filterArtist, filterAlbum, filterGenre, filterDecade, filterTag, filterMinRating, filterScope, filterFavorited, sortBy], () => {
   syncQueryParams()
   reloadList()
 })
@@ -190,10 +263,18 @@ function clearFilters() {
   filterAlbum.value = ''
   filterGenre.value = ''
   filterDecade.value = ''
+  filterTag.value = ''
+  filterMinRating.value = ''
+  filterScope.value = ''
   filterFavorited.value = false
 }
 
 function openDetail(track) {
+  if (!track?.content_id) return
+  if (selectMode.value && activeTab.value === 'tracks') {
+    toggleSelectTrack(track)
+    return
+  }
   selectedId.value = track.content_id
   drawerVisible.value = true
 }
@@ -206,12 +287,15 @@ async function quickFavorite(track) {
     const res = await markMusic(track.content_id, { favorite: next })
     if (res.code === 0) {
       track.favorited_at = next ? new Date().toISOString() : null
+      const synced = track.in_library && track.source !== 'manual'
+      success(next ? (synced ? '已收藏并同步 Songloft' : '已收藏') : (synced ? '已取消收藏并同步 Songloft' : '已取消收藏'))
       if (filterFavorited.value && !next) reloadList()
+      fetchMeta()
     } else {
       showError(res.message || '操作失败')
     }
   } catch {
-    showError('操作失败')
+    showError('操作失败（Songloft 不可达？）')
   } finally {
     busyId.value = null
   }
@@ -220,6 +304,9 @@ async function quickFavorite(track) {
 function onDrawerUpdated() {
   fetchTracks(false)
   fetchMeta()
+  if (activeTab.value === 'playlists' && selectedPlaylist.value) {
+    openPlaylist(selectedPlaylist.value)
+  }
 }
 
 function syncSongloft() {
@@ -280,6 +367,24 @@ onUnmounted(() => {
             </p>
           </div>
         </div>
+        <a
+          v-if="stats?.songloft_base_url"
+          :href="stats.songloft_base_url"
+          target="_blank"
+          rel="noopener"
+          class="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-xl border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 active:scale-[0.98] transition-all duration-200"
+          title="打开 Songloft Web 页面"
+        >
+          Songloft <ExternalLink class="w-3.5 h-3.5" />
+        </a>
+        <button
+          v-if="activeTab === 'tracks'"
+          class="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-xl border transition-all duration-200"
+          :class="selectMode ? 'border-indigo-200 bg-indigo-50 text-indigo-700' : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'"
+          @click="toggleSelectMode"
+        >
+          <CheckSquare class="w-4 h-4" /> {{ selectMode ? '退出批量' : '批量管理' }}
+        </button>
         <button
           class="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-xl border border-gray-200 bg-white text-gray-700 hover:bg-gray-50 active:scale-[0.98] transition-all duration-200"
           @click="addVisible = true"
@@ -337,6 +442,27 @@ onUnmounted(() => {
         </select>
       </div>
 
+      <!-- 批量移除操作栏 -->
+      <div v-if="selectMode && activeTab === 'tracks'" class="flex flex-wrap items-center gap-2 px-3.5 py-2.5 rounded-xl border border-indigo-100 bg-indigo-50/50 text-xs">
+        <span class="font-medium text-indigo-800">已选 {{ selectedIds.size }} 首（仅在库同步曲目可批量从 Songloft 移除）</span>
+        <button class="px-2.5 py-1 rounded-lg bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 transition-colors" @click="selectAllVisibleInLibrary">全选本页在库</button>
+        <button v-if="selectedIds.size" class="px-2.5 py-1 rounded-lg bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 transition-colors" @click="selectedIds = new Set()">清空</button>
+        <div class="ml-auto flex items-center gap-2">
+          <template v-if="!confirmBatchRemove">
+            <button
+              class="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-700 transition-colors disabled:opacity-40"
+              :disabled="!selectedIds.size"
+              @click="confirmBatchRemove = true"
+            ><Trash2 class="w-3.5 h-3.5" /> 从曲库移除</button>
+          </template>
+          <template v-else>
+            <span class="text-rose-600">确认移除 {{ selectedIds.size }} 首？（保留物理文件与历史）</span>
+            <button class="px-2.5 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50" :disabled="batchRemoving" @click="doBatchRemove">{{ batchRemoving ? '移除中...' : '确认' }}</button>
+            <button class="px-2.5 py-1 rounded-lg bg-white border border-gray-200 text-gray-600 hover:bg-gray-50" @click="confirmBatchRemove = false">取消</button>
+          </template>
+        </div>
+      </div>
+
       <div v-if="showFilters && activeTab === 'tracks'" class="p-4 rounded-2xl border border-gray-100 bg-gray-50/50 space-y-3">
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <label class="block">
@@ -365,6 +491,32 @@ onUnmounted(() => {
             <select v-model="filterDecade" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
               <option value="">全部</option>
               <option v-for="d in facets?.decades || []" :key="d.value" :value="String(d.value)">{{ d.value }}s ({{ d.count }})</option>
+            </select>
+          </label>
+          <label class="block">
+            <span class="text-xs font-medium text-gray-500 mb-1 block">我的标签</span>
+            <select v-model="filterTag" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
+              <option value="">全部</option>
+              <option v-for="t in facets?.tags || []" :key="t.value" :value="t.value">{{ t.value }} ({{ t.count }})</option>
+            </select>
+          </label>
+          <label class="block">
+            <span class="text-xs font-medium text-gray-500 mb-1 block">最低评分</span>
+            <select v-model="filterMinRating" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
+              <option value="">不限</option>
+              <option value="1">已评分 ({{ facets?.counts?.rated ?? 0 }})</option>
+              <option value="6">≥ 3 星</option>
+              <option value="8">≥ 4 星</option>
+              <option value="9">≥ 4.5 星</option>
+            </select>
+          </label>
+          <label class="block">
+            <span class="text-xs font-medium text-gray-500 mb-1 block">库状态 / 来源</span>
+            <select v-model="filterScope" class="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100">
+              <option value="">全部</option>
+              <option value="in_library">在库 ({{ facets?.counts?.in_library ?? 0 }})</option>
+              <option value="removed">已不在库 ({{ facets?.counts?.removed ?? 0 }})</option>
+              <option value="manual">手工记录 ({{ facets?.counts?.manual ?? 0 }})</option>
             </select>
           </label>
         </div>
@@ -405,7 +557,11 @@ onUnmounted(() => {
           <div
             v-for="t in tracks"
             :key="t.content_id"
-            class="group cursor-pointer rounded-2xl border border-gray-100 bg-white p-2.5 shadow-sm hover:shadow-lg hover:border-gray-200 active:scale-[0.98] transition-all duration-200"
+            class="group cursor-pointer rounded-2xl border bg-white p-2.5 shadow-sm hover:shadow-lg active:scale-[0.98] transition-all duration-200"
+            :class="[
+              selectMode && selectedIds.has(t.content_id) ? 'border-indigo-400 ring-2 ring-indigo-100' : 'border-gray-100 hover:border-gray-200',
+              selectMode && !canBatchSelect(t) ? 'opacity-50 cursor-not-allowed' : '',
+            ]"
             @click="openDetail(t)"
           >
             <div class="relative aspect-square rounded-xl overflow-hidden bg-gray-100 mb-2">
@@ -419,7 +575,15 @@ onUnmounted(() => {
               <div v-else class="w-full h-full flex items-center justify-center">
                 <Music class="w-8 h-8 text-gray-300" />
               </div>
+              <div
+                v-if="selectMode && canBatchSelect(t)"
+                class="absolute top-1.5 left-1.5 w-6 h-6 rounded-lg flex items-center justify-center shadow-sm transition-colors"
+                :class="selectedIds.has(t.content_id) ? 'bg-indigo-600 text-white' : 'bg-white/90 text-gray-400 border border-gray-200'"
+              >
+                <Check v-if="selectedIds.has(t.content_id)" class="w-3.5 h-3.5" />
+              </div>
               <button
+                v-if="!selectMode"
                 class="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-white/85 backdrop-blur flex items-center justify-center shadow-sm opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity duration-200"
                 :class="t.favorited_at ? '!opacity-100' : ''"
                 :disabled="busyId === t.content_id"
@@ -429,9 +593,17 @@ onUnmounted(() => {
                 <Heart class="w-4 h-4" :class="t.favorited_at ? 'fill-rose-500 text-rose-500' : 'text-gray-500'" />
               </button>
               <span
-                v-if="!t.in_library"
+                v-if="t.source === 'manual'"
+                class="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 text-[10px] rounded-md bg-violet-600/80 text-white"
+              >手工</span>
+              <span
+                v-else-if="!t.in_library"
                 class="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 text-[10px] rounded-md bg-slate-800/70 text-white"
               >已不在库</span>
+              <span
+                v-if="t.rating"
+                class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 text-[10px] font-medium rounded-md bg-amber-500/85 text-white tabular-nums"
+              >★ {{ (t.rating / 2).toFixed(1).replace('.0', '') }}</span>
             </div>
             <p class="text-sm font-medium text-gray-900 truncate leading-snug">{{ t.title }}</p>
             <p class="text-xs text-gray-500 truncate mt-0.5">{{ t.artist || '未知艺人' }}</p>
@@ -458,20 +630,41 @@ onUnmounted(() => {
         <!-- 歌单页签（D48 只读视图；完整管理用 Songloft 自带页面） -->
         <div v-else>
           <div v-if="selectedPlaylist">
-            <button
-              class="inline-flex items-center gap-1.5 px-3 py-1.5 mb-3 text-sm text-gray-600 hover:bg-gray-50 rounded-lg transition-colors"
-              @click="selectedPlaylist = null"
-            ><ArrowLeft class="w-4 h-4" /> 返回歌单列表</button>
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <button
+                class="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50 rounded-lg transition-colors"
+                @click="selectedPlaylist = null"
+              ><ArrowLeft class="w-4 h-4" /> 返回歌单列表</button>
+              <a
+                v-if="selectedPlaylist.songloft_url"
+                :href="selectedPlaylist.songloft_url"
+                target="_blank"
+                rel="noopener"
+                class="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors"
+              >在 Songloft 打开 <ExternalLink class="w-3.5 h-3.5" /></a>
+            </div>
             <h2 class="text-base font-bold text-gray-900">{{ selectedPlaylist.name }}</h2>
             <p v-if="selectedPlaylist.description" class="text-xs text-gray-500 mt-1 mb-3 whitespace-pre-wrap">{{ selectedPlaylist.description }}</p>
             <div v-if="playlistSongsLoading" class="py-12 text-center text-sm text-gray-400">加载中...</div>
             <div v-else class="space-y-1 mt-3">
-              <div v-for="(s, i) in playlistSongs" :key="s.id" class="flex items-center gap-3 px-3 py-2 rounded-xl bg-white border border-gray-100">
+              <div
+                v-for="(s, i) in playlistSongs"
+                :key="s.id"
+                class="flex items-center gap-3 px-3 py-2 rounded-xl bg-white border border-gray-100 transition-colors"
+                :class="s.content_id ? 'cursor-pointer hover:border-indigo-200 hover:bg-indigo-50/20' : ''"
+                @click="s.content_id && openDetail(s)"
+              >
                 <span class="text-xs text-gray-300 tabular-nums w-6 text-right shrink-0">{{ i + 1 }}</span>
+                <div class="w-9 h-9 rounded-lg overflow-hidden bg-gray-100 shrink-0 flex items-center justify-center">
+                  <img v-if="s.cover_asset_id" :src="coverUrl(s.cover_asset_id)" :alt="s.title" loading="lazy" class="w-full h-full object-cover" />
+                  <Music v-else class="w-4 h-4 text-gray-300" />
+                </div>
                 <div class="min-w-0 flex-1">
                   <p class="text-sm text-gray-900 truncate">{{ s.title }}</p>
                   <p class="text-xs text-gray-500 truncate">{{ s.artist }}<span v-if="s.album"> · {{ s.album }}</span></p>
                 </div>
+                <Heart v-if="s.favorited_at" class="w-3.5 h-3.5 fill-rose-500 text-rose-500 shrink-0" />
+                <span v-if="s.rating" class="text-xs text-amber-500 font-medium tabular-nums shrink-0">★ {{ (s.rating / 2).toFixed(1).replace('.0', '') }}</span>
                 <span class="text-xs text-gray-400 tabular-nums shrink-0">{{ formatDuration(s.duration) }}</span>
               </div>
               <p v-if="!playlistSongs.length" class="py-8 text-center text-sm text-gray-400">歌单为空</p>

@@ -21,10 +21,11 @@ from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_credential
 from app.core.time import utcnow
-from app.models.content import ContentItem, ItemState, PipelineItemStatus, SourceConfig
+from app.models.content import Asset, ContentItem, ItemState, PipelineItemStatus, SourceConfig
 from app.models.kinds import ContentKind
 from app.services.content_retention import delete_items_with_blobs
-from app.services.sync.songloft import SongloftClient
+from app.services.item_events import append_event
+from app.services.sync.songloft import ORIGIN as SONGLOFT_ORIGIN, SongloftClient
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,16 @@ class ManagementError(Exception):
     def __init__(self, message: str, code: int = 400):
         super().__init__(message)
         self.code = code
+
+
+def get_songloft_base_url(db: Session) -> str | None:
+    """获取已绑定的 Songloft base_url（供页面外链使用；未配置返回 None）。"""
+    source = db.query(SourceConfig).filter(SourceConfig.source_type == "sync.songloft").first()
+    if not source or not source.credential:
+        return None
+    extra = source.credential.extra_info if isinstance(source.credential.extra_info, dict) else {}
+    url = (extra.get("base_url") or "").strip().rstrip("/")
+    return url or None
 
 
 def _get_client(db: Session) -> SongloftClient:
@@ -185,16 +196,76 @@ async def remove_items(db: Session, items: list[ContentItem]) -> dict:
     return {"removed": len(sids), "files_kept": True}
 
 
-async def list_playlists(db: Session) -> list[dict]:
+async def sync_favorite_to_songloft(db: Session, item: ContentItem, favorited: bool) -> bool:
+    """收藏双向写穿：在库同步曲目的收藏变更同步增删 Songloft「收藏」歌单（id=1），
+    并即时对齐本地 sync:songloft 基线事件。手工记录或已不在库条目仅写本地，返回 False。"""
+    if item.kind != ContentKind.MUSIC.value:
+        return False
+    raw = item.raw_data if isinstance(item.raw_data, dict) else {}
+    if raw.get("source") == "manual":
+        return False
+    sl = raw.get("songloft") or {}
+    if not sl.get("in_library", True):
+        return False
+
+    sid = _songloft_id(item)
     client = _get_client(db)
     try:
         await client.login()
         d = await client.get("/playlists", {"limit": 500, "offset": 0})
-        return d.get("playlists") or []
+        playlists = d.get("playlists") or []
+        fav_pl = next((p for p in playlists if p.get("name") == "收藏" and p.get("type") == "normal"), None)
+        if not fav_pl:
+            raise ManagementError("Songloft 中未找到「收藏」歌单", 404)
+        fav_pid = fav_pl["id"]
+        headers = {"Authorization": f"Bearer {client.token}"}
+        if favorited:
+            r = await client._client.post(
+                f"{client.base}/playlists/{fav_pid}/songs",
+                json={"song_ids": [sid]},
+                headers=headers,
+            )
+            r.raise_for_status()
+        else:
+            r = await client._client.delete(
+                f"{client.base}/playlists/{fav_pid}/songs/{sid}",
+                headers=headers,
+            )
+            if r.status_code != 404:
+                r.raise_for_status()
+    except httpx.HTTPError as e:
+        raise ManagementError(f"Songloft 收藏同步失败: {e}", 502) from e
+    finally:
+        await client.close()
+
+    # 即时对齐本地 sync:songloft 基线（不提交事务，由外层 mark 统一 commit）
+    append_event(
+        db,
+        item.id,
+        "set:favorite",
+        origin=SONGLOFT_ORIGIN,
+        external_id=f"fav:{item.external_id}",
+        meta={"value": True if favorited else None},
+    )
+    logger.info(f"[music_manage] 收藏写穿 songloft:{sid} favorited={favorited}")
+    return True
+
+
+async def list_playlists(db: Session) -> list[dict]:
+    base_url = get_songloft_base_url(db)
+    client = _get_client(db)
+    try:
+        await client.login()
+        d = await client.get("/playlists", {"limit": 500, "offset": 0})
+        playlists = d.get("playlists") or []
     except httpx.HTTPError as e:
         raise ManagementError(f"Songloft 歌单拉取失败: {e}", 502) from e
     finally:
         await client.close()
+    for p in playlists:
+        if base_url and p.get("id") is not None:
+            p["songloft_url"] = f"{base_url}/playlists/{p['id']}"
+    return playlists
 
 
 async def playlist_songs(db: Session, pid: int) -> list[dict]:
@@ -202,11 +273,38 @@ async def playlist_songs(db: Session, pid: int) -> list[dict]:
     try:
         await client.login()
         d = await client.get(f"/playlists/{pid}/songs", {"limit": 1000, "offset": 0})
-        return d.get("songs") or d.get("items") or []
+        songs = d.get("songs") or d.get("items") or []
     except httpx.HTTPError as e:
         raise ManagementError(f"Songloft 歌单成员拉取失败: {e}", 502) from e
     finally:
         await client.close()
+
+    ext_ids = [f"songloft:{s['id']}" for s in songs if s.get("id") is not None]
+    if ext_ids:
+        rows = (
+            db.query(ContentItem, ItemState)
+            .outerjoin(ItemState, ItemState.content_id == ContentItem.id)
+            .filter(ContentItem.kind == ContentKind.MUSIC.value, ContentItem.external_id.in_(ext_ids))
+            .all()
+        )
+        by_ext = {c.external_id: (c, st) for c, st in rows}
+        cids = [c.id for c, _ in rows]
+        covers = {
+            a.content_id: a.id
+            for a in db.query(Asset).filter(
+                Asset.content_id.in_(cids), Asset.role == "cover", Asset.state == "landed"
+            ).all()
+        } if cids else {}
+        for s in songs:
+            hit = by_ext.get(f"songloft:{s.get('id')}")
+            if hit:
+                c, st = hit
+                s["content_id"] = c.id
+                s["cover_asset_id"] = covers.get(c.id)
+                s["favorited_at"] = st.favorited_at.isoformat() if st and st.favorited_at else None
+                s["rating"] = st.rating if st else None
+                s["note"] = st.note if st else None
+    return songs
 
 
 def create_manual(db: Session, fields: dict) -> ContentItem:

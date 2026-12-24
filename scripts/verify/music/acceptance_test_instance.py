@@ -106,10 +106,55 @@ def main():
     if m_create.get("code") == 0:
         mid = m_create["data"]["content_id"]
         m_edit = api("PUT", f"/api/music/{mid}/meta", {"title": "__验收手工曲目v2__", "year": 2024, "genre": "Ambient"})
+        m_mark = api("POST", f"/api/content/{mid}/mark", {"rating": 9, "tags": ["__验收标签__"], "note": "__验收短评备注__"})
         m_det = api("GET", f"/api/music/{mid}")["data"]
-        check("手工记录元数据编辑（含 year/genre）", m_edit.get("code") == 0 and m_det.get("year") == 2024 and m_det.get("genre") == "Ambient", str(m_edit)[:120])
+        check("手工记录元数据编辑 + 评分/标签/备注", (
+            m_edit.get("code") == 0 and m_mark.get("code") == 0
+            and m_det.get("year") == 2024 and m_det.get("genre") == "Ambient"
+            and m_det.get("rating") == 9 and "__验收标签__" in (m_det.get("tags") or [])
+            and m_det.get("note") == "__验收短评备注__"
+        ), str(m_det)[:160])
+        m_flt = api("GET", "/api/music/?tag=__%E9%AA%8C%E6%94%B6%E6%A0%87%E7%AD%BE__&min_rating=8&scope=manual&sort=rating")
+        check("标签/最低评分/scope=manual 筛选 + rating 排序", m_flt.get("total") == 1 and m_flt["data"][0]["content_id"] == mid, str(m_flt.get("total")))
+        m_note_q = api("GET", "/api/music/?q=__%E9%AA%8C%E6%94%B6%E7%9F%AD%E8%AF%84%E5%A4%87%E6%B3%A8__")
+        check("备注短评全文检索命中", m_note_q.get("total") == 1 and m_note_q["data"][0]["content_id"] == mid, str(m_note_q.get("total")))
         m_del = api("DELETE", f"/api/music/manual/{mid}")
         check("手工记录删除", m_del.get("code") == 0, str(m_del)[:120])
+
+    # 3c. 歌单外链与曲目关联 + 收藏双向写穿 Songloft「收藏」歌单（测试后立即无痕还原）
+    pls = api("GET", "/api/music/playlists")["data"]
+    fav_pl = next((p for p in pls if p.get("name") == "收藏" and p.get("type") == "normal"), None)
+    check("歌单列表含收藏歌单与 songloft_url", bool(fav_pl and fav_pl.get("songloft_url")), str(fav_pl)[:120])
+    if fav_pl:
+        fav_songs_before = api("GET", f"/api/music/playlists/{fav_pl['id']}/songs")["data"]
+        check("歌单曲目已关联本地 content_id", all(bool(s.get("content_id")) for s in fav_songs_before if s.get("type") == "local"), f"n={len(fav_songs_before)}")
+        fav_sids_before = {s["id"] for s in fav_songs_before}
+        # 挑一首当前不在收藏歌单里的在库同步曲目做双向写穿往返并还原
+        cand_list = api("GET", "/api/music/?scope=in_library&page_size=20")["data"]
+        cand = next((t for t in cand_list if not t.get("favorited_at") and t.get("songloft_id") not in fav_sids_before), None)
+        if cand:
+            cid_c, sid_c = cand["content_id"], cand["songloft_id"]
+            try:
+                f_on = api("POST", f"/api/content/{cid_c}/mark", {"favorite": True})
+                sids_mid = {s["id"] for s in api("GET", f"/api/music/playlists/{fav_pl['id']}/songs")["data"]}
+                check("收藏写穿加入 Songloft 收藏歌单", f_on.get("code") == 0 and sid_c in sids_mid, f"sid={sid_c}")
+            finally:
+                f_off = api("POST", f"/api/content/{cid_c}/mark", {"favorite": False})
+                sids_after = {s["id"] for s in api("GET", f"/api/music/playlists/{fav_pl['id']}/songs")["data"]}
+                check("取消收藏写穿还原 Songloft 收藏歌单", f_off.get("code") == 0 and sids_after == fav_sids_before, f"before={len(fav_sids_before)} after={len(sids_after)}")
+
+    # 3d. MCP list_items(kind="music") 与 get_music_signals(in_library_only=True) 字段完整性
+    mcp_chk = docker(
+        "exec", "music-test-app", "python3", "-c",
+        "import json, mcp_server; "
+        "l = json.loads(mcp_server.list_items(kind='music', in_library='true', limit=3)); "
+        "s = json.loads(mcp_server.get_music_signals(window_days=30, in_library_only=True)); "
+        "t0 = l['items'][0]; s0 = s['tracks'][0]; "
+        "ok = l['total_count'] == 2154 and all(k in t0 for k in ('songloft_id','album','duration','in_library','tags','note')) "
+        "and s['tracks_total'] == 2154 and all(k in s0 for k in ('songloft_id','genre','year','duration','in_library','tags','note')); "
+        "print('MCP_OK:', ok, list(t0.keys()))",
+    )
+    check("MCP list_items(music) 与 get_music_signals 字段齐全", "MCP_OK: True" in mcp_chk.stdout, mcp_chk.stdout[-180:] if mcp_chk.returncode == 0 else mcp_chk.stderr[-200:])
 
     # 4. 回填（一次性容器，测试库，挂载测试实例 data 卷防止 captures blob 悬空）
     p = docker("run", "--rm", "--network", "music-test-network",

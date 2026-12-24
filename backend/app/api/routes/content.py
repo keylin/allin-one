@@ -2369,6 +2369,20 @@ async def mark_content_item(
             for k in ("status", "tags"):
                 raw_payload.pop(k, None)
 
+        # 1b. 音乐收藏双向写穿 Songloft「收藏」歌单（在库同步条目，D48 数据双向对齐）
+        if (
+            item.kind == ContentKind.MUSIC.value
+            and "favorite" in raw_payload
+            and raw_payload["favorite"] is not None
+            and not origin.startswith("sync:")
+        ):
+            from app.services import songloft_manage
+            try:
+                await songloft_manage.sync_favorite_to_songloft(db, item, bool(raw_payload["favorite"]))
+            except songloft_manage.ManagementError as me:
+                db.rollback()
+                return error_response(me.code, str(me))
+
         # 2. 通用表态字段写入（全部走 set_attitude 事件 -> 投影）
         for field in ATTITUDE_FIELDS:
             if field in raw_payload:

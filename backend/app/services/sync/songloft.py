@@ -26,9 +26,9 @@ from sqlalchemy.orm import Session
 
 from app.core.time import utcnow
 from app.models.content import Asset, ContentItem, ItemEvent
-from app.models.kinds import ContentKind
+from app.models.kinds import ContentKind, is_high_priority_origin
 from app.services.blob_store import land_asset_bytes, record_capture, register_referenced_asset
-from app.services.item_events import append_event
+from app.services.item_events import append_event, resolve_effective_events, retract_event
 from app.services.music_library import mark_missing_music, upsert_music
 from app.services.sync.base import BaseSyncFetcher, SyncProgress, SyncResult
 
@@ -330,22 +330,42 @@ class SongloftFetcher(BaseSyncFetcher):
                     ContentItem.source_id == source.id)
             .all()
         )
-        # 有过 sync 收藏事件的条目（取消收藏只对这些写 value=None，避免给全库造噪声事件）
-        prior = {
-            r[0] for r in db.query(ItemEvent.content_id).filter(
-                ItemEvent.type == "set:favorite", ItemEvent.origin == ORIGIN
-            ).all()
-        }
+        cids = [it.id for it in items]
+        ev_by_cid: dict[str, list[ItemEvent]] = {}
+        if cids:
+            for ev in (
+                db.query(ItemEvent)
+                .filter(
+                    ItemEvent.content_id.in_(cids),
+                    ItemEvent.type.in_(["set:favorite", "amend", "retract"]),
+                )
+                .all()
+            ):
+                ev_by_cid.setdefault(ev.content_id, []).append(ev)
+
         n = 0
         for it in items:
             is_member = it.external_id in member_ext
-            if not is_member and it.id not in prior:
+            eff = [e for e in resolve_effective_events(ev_by_cid.get(it.id, [])) if e.type == "set:favorite"]
+            sync_evs = [e for e in eff if e.origin == ORIGIN]
+            prior_sync = bool(sync_evs[-1].meta.get("value")) if sync_evs else None
+
+            if prior_sync is None and not is_member:
                 continue
+            if prior_sync is not None and prior_sync == is_member:
+                continue
+
             append_event(
                 db, it.id, "set:favorite", origin=ORIGIN,
                 external_id=f"fav:{it.external_id}",
                 meta={"value": True if is_member else None},
             )
+            # 双向对齐：当 Songloft/音箱侧收藏成员相比上次同步基线确实发生了翻转，
+            # 撤销本地旧反向 manual/avatar 收藏事件，使音箱/Songloft 侧的新动作能正常投影生效。
+            if prior_sync is not None:
+                for hev in eff:
+                    if is_high_priority_origin(hev.origin) and bool(hev.meta.get("value")) != is_member:
+                        retract_event(db, hev.id, origin=ORIGIN)
             n += 1
         db.commit()
         return n

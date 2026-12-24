@@ -21,11 +21,18 @@ _CST = timezone(timedelta(hours=8))
 _PREFERENCE_OUTCOMES = ("completed", "skipped")
 
 
-def compute_music_signals(db: Session, window_days: int = 30, content_id: str | None = None) -> dict:
+def compute_music_signals(
+    db: Session,
+    window_days: int = 30,
+    content_id: str | None = None,
+    in_library_only: bool = False,
+) -> dict:
     window_start = utcnow() - timedelta(days=window_days)
     q = db.query(ContentItem).filter(ContentItem.kind == ContentKind.MUSIC.value)
     if content_id:
         q = q.filter(ContentItem.id == content_id)
+    if in_library_only:
+        q = q.filter(ContentItem.raw_data["songloft"]["in_library"].astext == "true")
     items = q.all()
     ids = [it.id for it in items]
 
@@ -77,9 +84,15 @@ def compute_music_signals(db: Session, window_days: int = 30, content_id: str | 
         st = states.get(it.id)
         tracks.append({
             "content_id": it.id,
+            "songloft_id": sl.get("song_id"),
             "title": it.title,
             "artist": it.author,
             "album": raw.get("album"),
+            "genre": raw.get("genre"),
+            "year": raw.get("year"),
+            "duration": raw.get("duration"),
+            "in_library": sl.get("in_library", True),
+            "source": raw.get("source") or "songloft",
             "plays_window": len(eff),
             "outcomes": outcomes,
             "skip_rate": round(skipped / denom, 3) if denom else None,
@@ -89,6 +102,8 @@ def compute_music_signals(db: Session, window_days: int = 30, content_id: str | 
             "play_count_agg": agg_count,  # 聚合口径：miot 完成 + web 起始，不含跳过
             "favorited": bool(st and st.favorited_at),
             "rating": st.rating if st else None,
+            "tags": list(st.tags) if st and st.tags else [],
+            "note": st.note if st else None,
         })
 
     tracks.sort(key=lambda t: (t["plays_window"], t["play_count_agg"]), reverse=True)

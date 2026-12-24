@@ -61,6 +61,7 @@ export function setupMusicSync() {
 export const MUSIC_SORT_OPTIONS = [
   { value: 'last_played', label: '最近播放' },
   { value: 'play_count', label: '播放最多' },
+  { value: 'rating', label: '我的评分' },
   { value: 'added', label: '最近添加' },
   { value: 'title', label: '标题' },
   { value: 'artist', label: '艺人' },

@@ -135,12 +135,20 @@ def mark_missing_music(db: Session, source, seen_external_ids: set[str]) -> int:
     return n
 
 
-def serialize_music(item: ContentItem, state: ItemState | None = None) -> dict:
+def serialize_music(
+    item: ContentItem,
+    state: ItemState | None = None,
+    *,
+    songloft_base_url: str | None = None,
+) -> dict:
     raw = item.raw_data if isinstance(item.raw_data, dict) else {}
     sl = raw.get("songloft") or {}
+    source = raw.get("source") or "songloft"
+    in_lib = sl.get("in_library", True)
     return {
         "content_id": item.id,
         "external_id": item.external_id,
+        "songloft_id": sl.get("song_id"),
         "title": item.title,
         "artist": item.author,
         "album": raw.get("album"),
@@ -150,14 +158,16 @@ def serialize_music(item: ContentItem, state: ItemState | None = None) -> dict:
         "track": raw.get("track"),
         "format": raw.get("format"),
         "file_path": raw.get("file_path"),
-        "in_library": sl.get("in_library", True),
-        "source": raw.get("source") or "songloft",
+        "in_library": in_lib,
+        "source": source,
+        "songloft_url": f"{songloft_base_url}/library" if (songloft_base_url and in_lib and source != "manual") else None,
         "play_count": sum(c.get("play_count", 0) for c in sl.get("contexts") or []),
         "last_played_at": sl.get("last_played_at"),
         "contexts": sl.get("contexts") or [],
         "cover_asset_id": None,  # 路由层补（assets role=cover）
         "favorited_at": state.favorited_at.isoformat() if state and state.favorited_at else None,
         "rating": state.rating if state else None,
-        "tags": state.tags if state else None,
+        "tags": list(state.tags) if state and state.tags else [],
+        "note": state.note if state else None,
         "added_at": item.collected_at.isoformat() if item.collected_at else None,
     }

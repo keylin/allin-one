@@ -113,9 +113,10 @@ raw_data     = 见 2.4
 }
 ```
 
-### 2.5 收藏投影
+### 2.5 收藏双向投影与写穿
 
-Songloft「收藏」歌单（playlist id=1，音箱侧"收藏"语音/按钮的落点）成员资格 → `set:favorite`，`origin=sync:songloft`；移出歌单 → 对既有 sync 事件追加 `retract`。投影优先级现有规则保证 manual 永不被覆盖。**不新建 watch_records 类似物**。
+- **Songloft → allin-one**：Songloft「收藏」歌单（playlist id=1，音箱侧"收藏"语音/按钮的落点）成员资格 → `set:favorite`（`origin=sync:songloft`）。当音箱/Songloft 侧相比上次同步基线确实发生了收藏翻转（加入或移出），同步器更新 `sync:songloft` 事件并自动 `retract` 本地旧反向高优先级 `set:favorite` 事件，使音箱侧操作能正常投影生效。
+- **allin-one → Songloft**：在库同步曲目经 `/api/content/{id}/mark`（或 MCP `mark_items`）变更 `favorite` 时，同步写穿 Songloft「收藏」歌单（`POST /api/v1/playlists/1/songs` / `DELETE /api/v1/playlists/1/songs/{song_id}`）并即时对齐本地 `sync:songloft` 基线事件。手工记录与已不在库曲目仅写本地。**不新建 watch_records 类似物**。
 
 ### 2.6 封面（2026-12-19 修正：引用过时先例已纠正）
 
@@ -243,17 +244,17 @@ GET /api/v1/songs/{id}/cover?v=<hash>       版本化封面
 ## 7. API / 前端 / MCP
 
 ```
-GET  /api/music                列表；分面 artist/album/genre/decade；排序 last_played/play_count/added；q
-GET  /api/music/{id}           详情（ContentItem + songloft 事实 + 近期 played 事件）
-GET  /api/music/{id}/cover     封面（本地文件，Cache-Control immutable）
-GET  /api/music/signals        信号表（§5）
-GET  /api/music/stats          计数（页面头部）
-标记走通用 /api/content/{id}/mark（set:favorite/rating/tags）
+GET  /api/music                列表；分面 artist/album/genre/decade/tag/min_rating/scope；排序 last_played/play_count/rating/added/title/artist；q
+GET  /api/music/{id}           详情（ContentItem + songloft 事实/外链 + 近期 played 事件 + 收藏/评分/标签/备注）
+GET  /api/music/facets         分面计数（artists/albums/genres/decades/tags + 在库/已移除/手工/已评分计数）
+GET  /api/music/signals        信号表（§5，含曲目元数据与 songloft_id）
+GET  /api/music/stats          计数 + songloft_base_url（页面头部）
+标记走通用 /api/content/{id}/mark（set:favorite 双向写穿 Songloft「收藏」歌单；rating/tags/note 本地事件投影）；封面走通用 /api/assets/{asset_id}
 ```
 
-前端 `/music` → MusicView + 详情抽屉，复用 FilmsView 模式（网格/分面/无限滚动/URL query 同步）。抽屉三段：元数据（只读）/ Songloft 事实（只读）/ 我的标记（可编辑）。
+前端 `/music` → MusicView + 详情抽屉，复用 FilmsView 模式（网格/分面/批量移除模式/无限滚动/URL query 同步）。抽屉包含：头部（收藏/五星评分/去 Songloft 外链）、元数据（同步三字段写穿编辑 / 手工五字段本地编辑）、播放事实（聚合上下文明细 + 近期逐次事件）、我的标签、我的备注（支持全文检索）与两步确认移除/删除。歌单页签展示 `songloft_url` 外链，歌单内曲目关联本地 `content_id` 与封面，点击直开详情抽屉。
 
-MCP（2026-12-20 实测修正）：**复用 v2 通用工具**——`list_items(kind="music")` / `search_items` / `mark_items` 已支持音乐领域（v2 已将影视专属工具收敛进通用工具，不再新增 list_music/search_music/mark_music）；新增 `get_music_signals(window_days, content_id)` 读时信号工具。music 专属 list 分支（artist/album 分面过滤进 MCP）为双向门，推迟。`get_system_health` 输出含 periodic_tasks 新鲜度判定（D47）。
+MCP：**复用 v2 通用工具并补齐音乐专属分支**——`list_items(kind="music")` 支持 `artist/album/genre/tag/year_from/year_to/in_library/favorites_only/keyword`（上限 500，返回 `songloft_id`、曲目元数据、播放次数与评分/标签/备注）；`get_item` 返回音乐 `raw_data`；`mark_items` 支持音乐收藏写穿 Songloft；新增 `get_music_signals(window_days, content_id, in_library_only)` 读时信号工具（含 `songloft_id/genre/year/duration/in_library/tags/note`）。`get_system_health` 输出含 periodic_tasks 新鲜度判定（D47）。
 
 ### 7.1 基本曲库管理（D48：写穿源层 + 记录层，数据双向对齐）
 

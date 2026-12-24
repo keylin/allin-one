@@ -46,6 +46,10 @@ _SORTS = {
         _PLAY_COUNT_EXPR.desc(),
         ContentItem.raw_data["songloft"]["last_played_at"].astext.desc().nulls_last(),
         ContentItem.id.asc()),
+    "rating": lambda q: q.order_by(
+        ItemState.rating.desc().nulls_last(),
+        _PLAY_COUNT_EXPR.desc(),
+        ContentItem.id.asc()),
     "added": lambda q: q.order_by(ContentItem.collected_at.desc(), ContentItem.id.desc()),
     "title": lambda q: q.order_by(ContentItem.title.asc(), ContentItem.id.asc()),
     "artist": lambda q: q.order_by(
@@ -71,6 +75,9 @@ def list_music(
     album: str = "",
     genre: str = "",
     decade: int = Query(0, ge=0),
+    tag: str = "",
+    min_rating: int = Query(0, ge=0, le=10),
+    scope: str = "",
     in_library: str = "",
     favorited: bool = False,
     sort: str = "last_played",
@@ -94,7 +101,23 @@ def list_music(
             ContentItem.raw_data["year"].astext.cast(sa.Integer) >= decade,
             ContentItem.raw_data["year"].astext.cast(sa.Integer) < decade + 10,
         )
-    if in_library.lower() == "true":
+    if tag:
+        query = query.filter(ItemState.tags.any(tag))
+    if min_rating > 0:
+        query = query.filter(ItemState.rating >= min_rating)
+    if scope == "in_library":
+        query = query.filter(ContentItem.raw_data["songloft"]["in_library"].astext == "true")
+    elif scope == "removed":
+        query = query.filter(
+            sa.or_(ContentItem.raw_data["source"].astext.is_(None), ContentItem.raw_data["source"].astext != "manual"),
+            sa.or_(
+                ContentItem.raw_data["songloft"]["in_library"].astext.is_(None),
+                ContentItem.raw_data["songloft"]["in_library"].astext != "true",
+            ),
+        )
+    elif scope == "manual":
+        query = query.filter(ContentItem.raw_data["source"].astext == "manual")
+    elif in_library.lower() == "true":
         query = query.filter(ContentItem.raw_data["songloft"]["in_library"].astext == "true")
     elif in_library.lower() == "false":
         query = query.filter(
@@ -112,9 +135,10 @@ def list_music(
     order = _SORTS.get(sort, _SORTS["last_played"])
     rows = order(query).offset((page - 1) * page_size).limit(page_size).all()
     covers = _cover_map(db, [c.id for c, _ in rows])
+    base_url = manage.get_songloft_base_url(db)
     data = []
     for c, st in rows:
-        d = serialize_music(c, state=st)
+        d = serialize_music(c, state=st, songloft_base_url=base_url)
         d["cover_asset_id"] = covers.get(c.id)
         data.append(d)
     return {"code": 0, "data": data, "total": total, "page": page, "page_size": page_size, "message": "ok"}
@@ -123,12 +147,14 @@ def list_music(
 @router.get("/facets")
 def music_facets(db: Session = Depends(get_db)):
     items = (
-        db.query(ContentItem.raw_data)
+        db.query(ContentItem.raw_data, ItemState.tags, ItemState.rating)
+        .outerjoin(ItemState, ItemState.content_id == ContentItem.id)
         .filter(ContentItem.kind == ContentKind.MUSIC.value)
         .all()
     )
-    artists, albums, genres, decades = Counter(), Counter(), Counter(), Counter()
-    for (raw,) in items:
+    artists, albums, genres, decades, tags = Counter(), Counter(), Counter(), Counter(), Counter()
+    n_in_lib = n_removed = n_manual = n_rated = 0
+    for raw, st_tags, st_rating in items:
         raw = raw if isinstance(raw, dict) else {}
         if raw.get("artist"):
             artists[raw["artist"]] += 1
@@ -139,10 +165,23 @@ def music_facets(db: Session = Depends(get_db)):
         y = raw.get("year")
         if isinstance(y, int) and y > 0:
             decades[(y // 10) * 10] += 1
+        for t in st_tags or []:
+            if t:
+                tags[t] += 1
+        if st_rating:
+            n_rated += 1
+        if raw.get("source") == "manual":
+            n_manual += 1
+        elif (raw.get("songloft") or {}).get("in_library", True):
+            n_in_lib += 1
+        else:
+            n_removed += 1
     fmt = lambda c: [{"value": v, "count": n} for v, n in c.most_common()]  # noqa: E731
     return {"code": 0, "data": {
         "artists": fmt(artists), "albums": fmt(albums),
         "genres": fmt(genres), "decades": sorted(fmt(decades), key=lambda x: x["value"]),
+        "tags": fmt(tags),
+        "counts": {"in_library": n_in_lib, "removed": n_removed, "manual": n_manual, "rated": n_rated},
     }, "message": "ok"}
 
 
@@ -151,6 +190,7 @@ def music_stats(db: Session = Depends(get_db)):
     base = db.query(ContentItem).filter(ContentItem.kind == ContentKind.MUSIC.value)
     total = base.count()
     in_lib = base.filter(ContentItem.raw_data["songloft"]["in_library"].astext == "true").count()
+    manual_cnt = base.filter(ContentItem.raw_data["source"].astext == "manual").count()
     played = (
         db.query(ItemEvent)
         .filter(ItemEvent.type == "played", ItemEvent.origin == "sync:songloft")
@@ -164,7 +204,9 @@ def music_stats(db: Session = Depends(get_db)):
     )
     return {"code": 0, "data": {
         "tracks_total": total, "in_library": in_lib,
+        "manual": manual_cnt, "removed": max(0, total - in_lib - manual_cnt),
         "played_events": played, "favorited": favs,
+        "songloft_base_url": manage.get_songloft_base_url(db),
     }, "message": "ok"}
 
 
@@ -283,7 +325,7 @@ def music_detail(content_id: str, db: Session = Depends(get_db)):
     if not item or item.kind != ContentKind.MUSIC.value:
         return error_response(404, "曲目不存在")
     st = db.get(ItemState, content_id)
-    d = serialize_music(item, state=st)
+    d = serialize_music(item, state=st, songloft_base_url=manage.get_songloft_base_url(db))
     covers = _cover_map(db, [content_id])
     d["cover_asset_id"] = covers.get(content_id)
     evs = (

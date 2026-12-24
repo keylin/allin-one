@@ -807,19 +807,19 @@ POST   /api/content/{id}/chat          → AI 对话
 
 #### Music（音乐资料库，D43/D48）
 ```
-GET    /api/music/                     → 曲目列表 ?q=&artist=&album=&genre=&decade=&in_library=&favorited=&sort=last_played|play_count|added|title|artist&page=&page_size=
-GET    /api/music/facets               → 艺人/专辑/风格/年代分面计数
-GET    /api/music/stats                → 曲目/在库/播放事件/收藏计数
-GET    /api/music/signals              → 读时信号 ?window_days=&content_id=（完成度/跳过率/实听/时段直方图）
-GET    /api/music/playlists            → Songloft 歌单只读列表（normal + radio）
-GET    /api/music/playlists/{pid}/songs → 指定歌单曲目列表（只读）
-GET    /api/music/{id}                 → 详情（元数据 + songloft 事实 + 最近逐次收听事件）
+GET    /api/music/                     → 曲目列表 ?q=&artist=&album=&genre=&decade=&tag=&min_rating=&scope=&in_library=&favorited=&sort=last_played|play_count|rating|added|title|artist&page=&page_size=
+GET    /api/music/facets               → 艺人/专辑/风格/年代/标签分面计数 + 在库/已移除/手工/已评分统计
+GET    /api/music/stats                → 曲目/在库/手工/已移除/播放事件/收藏计数 + songloft_base_url
+GET    /api/music/signals              → 读时信号 ?window_days=&content_id=（含曲目元数据/songloft_id + 完成度/跳过率/实听/时段直方图）
+GET    /api/music/playlists            → Songloft 歌单只读列表（normal + radio，带 songloft_url）
+GET    /api/music/playlists/{pid}/songs → 指定歌单曲目列表（关联本地 content_id / 封面 / 收藏 / 评分）
+GET    /api/music/{id}                 → 详情（元数据 + songloft 事实/外链 + 最近逐次收听事件 + 收藏/评分/标签/备注）
 PUT    /api/music/{id}/meta            → 元数据编辑（同步曲目三字段全集写穿 Songloft + 本地更新；手工记录本地更新含 year/genre，D48/D48a）
 POST   /api/music/{id}/remove          → 从曲库移除（Songloft batch-delete delete_files=false + 本地 in_library=false，保留文件与历史）
 POST   /api/music/batch-remove         → 批量从曲库移除（同上）
 POST   /api/music/manual               → 添加手工曲目骨架（user.music 源，manual:* 命名空间）
 DELETE /api/music/manual/{id}          → 删除手工曲目记录（级联事件；同步记录拒绝）
-标记走通用 POST /api/content/{id}/mark（set:favorite/rating/tags）；封面走通用 GET /api/assets/{asset_id}
+标记走通用 POST /api/content/{id}/mark（在库曲目 set:favorite 双向写穿 Songloft「收藏」歌单；rating/tags/note 事件投影）；封面走通用 GET /api/assets/{asset_id}
 ```
 
 #### Pipelines
