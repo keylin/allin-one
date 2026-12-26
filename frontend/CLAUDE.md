@@ -78,7 +78,7 @@ const res = await listSources({ page: 1, page_size: 20 })  // res = {code, data,
 | /feed             | FeedView.vue         | 卡片式信息流（顶栏·首页） |
 | /favorites        | FavoritesView.vue    | 精选收藏视图（顶栏·收藏） |
 | /reading          | ReadingView.vue      | 阅读标注流（顶栏·阅读） |
-| /memos            | MemosView.vue        | 个人备忘录入与处理流转（顶栏·备忘，D39） |
+| /memos            | MemosView.vue        | 个人备忘录入与沉淀，按备忘时间倒排（顶栏·备忘，D39；待办功能已退役 D50） |
 | /timeline         | TimelineView.vue     | 单日回看与行为状态聚合（顶栏·穿越，D39） |
 | /dashboard        | DashboardView.vue    | 统计概览、告警（侧栏·仪表盘） |
 | /finance          | FinanceView.vue      | 行情与宏观时序展示（侧栏·数据仓，D40） |

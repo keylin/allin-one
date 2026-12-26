@@ -1,8 +1,8 @@
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue'
-import { listContent, createMemo, markContent, toggleLead, deleteContent } from '@/api/content'
+import { listContent, createMemo, toggleLead, deleteContent } from '@/api/content'
 import { renderMarkdown } from '@/utils/markdown'
-import { formatTimeShort } from '@/utils/time'
+import { formatTimeFull } from '@/utils/time'
 import { useToast } from '@/composables/useToast'
 import RecordEditorModal from '@/components/record-editor-modal.vue'
 import MarkdownImportModal from '@/components/markdown-import-modal.vue'
@@ -33,7 +33,6 @@ async function goToPage(p) {
   scrollRef.value?.scrollTo({ top: 0, behavior: 'auto' })
 }
 
-const statusTab = ref('inbox') // inbox | processed | all
 const leadsOnly = ref(false)
 const keyword = ref('')
 const activeTag = ref('')
@@ -49,10 +48,10 @@ async function fetchMemos() {
       kind: 'note',
       page: page.value,
       page_size: pageSize,
-      sort_by: 'collected_at',
+      // 按备忘自身时间倒排（Fountain 存量 published_at=原始记录时间；新建时两者相同）
+      sort_by: 'published_at',
       sort_order: 'desc',
     }
-    if (statusTab.value !== 'all') params.state_status = statusTab.value
     if (leadsOnly.value) params.is_lead = true
     if (keyword.value.trim()) params.q = keyword.value.trim()
     if (activeTag.value) params.tag = activeTag.value
@@ -83,8 +82,8 @@ async function submitQuickMemo() {
       quickText.value = ''
       quickTags.value = ''
       quickLead.value = false
-      if (statusTab.value === 'processed') statusTab.value = 'inbox'
-      else fetchMemos()
+      page.value = 1
+      fetchMemos()
     } else {
       toast.error(res.message || '保存失败')
     }
@@ -99,22 +98,6 @@ function onQuickKeydown(e) {
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
     e.preventDefault()
     submitQuickMemo()
-  }
-}
-
-async function toggleProcessed(memo) {
-  const curStatus = memo.state?.status || 'inbox'
-  const nextStatus = curStatus === 'processed' ? 'inbox' : 'processed'
-  try {
-    const res = await markContent(memo.id, { status: nextStatus, origin: 'manual' })
-    if (res.code === 0) {
-      toast.success(nextStatus === 'processed' ? '已标为已处理' : '已移回待处理')
-      fetchMemos()
-    } else {
-      toast.error(res.message || '状态更新失败')
-    }
-  } catch {
-    toast.error('网络错误')
   }
 }
 
@@ -155,7 +138,7 @@ async function handleDelete(memo) {
   }
 }
 
-watch([statusTab, leadsOnly, activeTag], () => {
+watch([leadsOnly, activeTag], () => {
   page.value = 1
   fetchMemos()
   scrollRef.value?.scrollTo({ top: 0, behavior: 'auto' })
@@ -172,7 +155,7 @@ onMounted(fetchMemos)
         <div>
           <h1 class="text-xl md:text-2xl font-bold tracking-tight text-slate-900">备忘</h1>
           <p class="mt-1 text-xs md:text-sm text-slate-500">
-            记录想法、线索与待核查事实（待处理池供 the-one /digest 消费与研判回流）
+            记录想法、线索与待核查事实
           </p>
         </div>
         <button
@@ -215,24 +198,6 @@ onMounted(fetchMemos)
 
       <!-- 状态与搜索栏 -->
       <div class="bg-white rounded-2xl border border-slate-200/80 p-3.5 flex flex-wrap items-center gap-3">
-        <div class="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs">
-          <button
-            class="px-3 py-1 rounded-md transition-all"
-            :class="statusTab === 'inbox' ? 'bg-white shadow-sm text-indigo-700 font-semibold' : 'text-slate-500'"
-            @click="statusTab = 'inbox'"
-          >待处理 (inbox)</button>
-          <button
-            class="px-3 py-1 rounded-md transition-all"
-            :class="statusTab === 'processed' ? 'bg-white shadow-sm text-emerald-700 font-semibold' : 'text-slate-500'"
-            @click="statusTab = 'processed'"
-          >已处理</button>
-          <button
-            class="px-3 py-1 rounded-md transition-all"
-            :class="statusTab === 'all' ? 'bg-white shadow-sm text-slate-900 font-semibold' : 'text-slate-500'"
-            @click="statusTab = 'all'"
-          >全部</button>
-        </div>
-
         <button
           class="px-2.5 py-1 rounded-lg text-xs border transition-all"
           :class="leadsOnly ? 'border-indigo-200 bg-indigo-50 text-indigo-700 font-medium' : 'border-slate-200 text-slate-500 hover:bg-slate-50'"
@@ -268,7 +233,7 @@ onMounted(fetchMemos)
         v-else-if="!items.length"
         class="bg-white rounded-2xl border border-slate-200/70 p-12 text-center text-sm text-slate-500"
       >
-        {{ statusTab === 'inbox' ? '待处理池为空，所有备忘均已消化' : '暂无匹配备忘' }}
+        {{ leadsOnly ? '暂无线索备忘' : '暂无备忘，记录第一条吧' }}
       </div>
 
       <div v-else class="space-y-3.5">
@@ -279,30 +244,13 @@ onMounted(fetchMemos)
         >
           <div class="flex items-start justify-between gap-3">
             <div class="flex items-center gap-2 flex-wrap min-w-0">
-              <span
-                class="text-[11px] font-medium px-2 py-0.5 rounded-md"
-                :class="(memo.state?.status || 'inbox') === 'processed'
-                  ? 'bg-emerald-50 text-emerald-700'
-                  : 'bg-amber-50 text-amber-700'"
-              >
-                {{ (memo.state?.status || 'inbox') === 'processed' ? '已处理' : '待处理' }}
-              </span>
               <span v-if="memo.is_lead" class="text-[11px] font-medium px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700">
                 ★ 线索
               </span>
-              <span class="text-xs text-slate-400">{{ formatTimeShort(memo.published_at || memo.collected_at) }}</span>
+              <span class="text-xs text-slate-400">{{ formatTimeFull(memo.published_at || memo.collected_at) }}</span>
             </div>
 
             <div class="flex items-center gap-1 shrink-0 text-xs">
-              <button
-                class="px-2.5 py-1 rounded-lg font-medium transition-colors"
-                :class="(memo.state?.status || 'inbox') === 'processed'
-                  ? 'text-slate-500 hover:bg-slate-100'
-                  : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'"
-                @click="toggleProcessed(memo)"
-              >
-                {{ (memo.state?.status || 'inbox') === 'processed' ? '退回待办' : '✓ 完成' }}
-              </button>
               <button
                 class="px-2 py-1 rounded-lg transition-colors"
                 :class="memo.is_lead ? 'text-indigo-700 bg-indigo-50' : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'"

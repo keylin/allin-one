@@ -145,7 +145,7 @@ MediaType 现在仅用于 `MediaItem`（媒体项），不再是 ContentItem 或
 | `music` | 本地曲库曲目（Songloft 库存；曲目级条目，专辑/艺人是分面）D43 | 资料库 |
 | `book` | 图书（微信读书 / Apple Books / Kindle） | 资料库 |
 | `doc` | 文档库（收藏晋升 / 外部导入的永久文章） | 资料库 |
-| `note` | 备忘（inbox → processed） | 资料库 |
+| `note` | 备忘（时间线记录；待办状态已退役 D50，历史 set:status 事件保留） | 资料库 |
 | `bookmark` | 浏览器书签 | 资料库 |
 | `file` | 真正独立的文件（上传 / 手动视频下载 / 收藏提升出的图片） | 资料库 |
 
