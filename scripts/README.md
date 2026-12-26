@@ -24,6 +24,7 @@ scripts/
 ├── apple-books-sync.py          # Apple Books 同步脚本
 ├── bilibili-sync.py             # B站视频同步脚本
 ├── wechat-read-sync.py          # 微信读书同步脚本
+├── dev-sync-data.sh             # 生产 → dev 单向数据同步（deploy-dev.sh sync-data 调用）
 ├── com.allinone.apple-books-sync.plist  # macOS LaunchAgent (定时触发 apple-books-sync)
 └── README.md     # This file
 ```
@@ -59,6 +60,13 @@ Reusable helper scripts for development or maintenance.
 - **Purpose**: Long-term useful tools
 - **Example**: `utils/logs.sh` - remote server log viewer
 - **Example**: `utils/check-doc-drift.sh` - Claude Code Stop hook，检测代码变更但无文档更新时提醒同步
+
+### Dev Environment Sync (`dev-sync-data.sh`)
+One-way production → dev data sync for the isolated dev instance (`/opt/allin-one-dev`, see `deploy-dev.sh` and root `CLAUDE.md`「开发环境」).
+
+- **Direction**: production is read-only (`pg_dump` on `allin-postgres`, rsync source `/opt/allin-one/data`); all writes land on dev (`allin-dev-postgres`, `/opt/allin-one-dev/data`). Refuses to run if `DEV_DIR` equals/inside the production dir.
+- **Flow**: dump → stop dev app containers → drop/recreate dev DB → restore → rsync `data/` (excl. logs/export) → sanitize (blank Songloft `base_url`, disable `schedule_enabled`, clear pending Procrastinate jobs) → dev-image migrations → start → row-count comparison → `.last-sync`.
+- **Trigger**: manual only (`./deploy-dev.sh sync-data`); no timer by user decision. Each run rebuilds the dev DB — dev-local test data is wiped.
 
 ### Sync Scripts (root level)
 External data sync scripts that push data to the backend via HTTP API.

@@ -1,0 +1,326 @@
+# ============================================================
+# Allin-One 开发环境（家庭服务器本机，与生产完全隔离）
+#
+# 由 deploy-dev.sh 使用：rsync 到 /opt/allin-one-dev 后以本文件构建/启动。
+# 与生产（/opt/allin-one/docker-compose.home-server.yml，机器本地）的差异：
+#   - project/容器名/网络/PG 卷全部独立（allin-dev-*），不共享生产任何存储
+#   - 端口错开：API 8010 / MCP 8011 / PG 调试 127.0.0.1:5433
+#   - 镜像 tag allin-one:dev，构建不覆盖生产 allin-one:home-server
+#   - 【隔离红线】不挂 docker.sock、不挂 /project compose/.env ——
+#     应用内重建容器的代码路径（rsshub_sync）在 dev 里显式降级，碰不到生产容器
+#   - 数据目录 ./data 独立；生产数据经 scripts/dev-sync-data.sh 单向同步进来
+#     （同步时消毒：Songloft base_url 置空 / 禁用定时采集 / 清空待执行队列）
+# ============================================================
+name: allin-one-dev
+
+networks:
+  allin-network:
+    driver: bridge
+
+volumes:
+  postgres_dev_data:
+
+services:
+  postgres:
+    image: postgres:17.12-alpine
+    container_name: allin-dev-postgres
+    command: postgres -c timezone=UTC
+    dns:
+      - 223.5.5.5
+      - 119.29.29.29
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      - TZ=UTC
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_dev_data:/var/lib/postgresql/data
+      - ./scripts/init/init-databases.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - allin-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  browserless:
+    image: ghcr.io/browserless/chromium:v2.64.1
+    container_name: allin-dev-browserless
+    dns:
+      - 223.5.5.5
+      - 119.29.29.29
+    environment:
+      CONCURRENT: 3
+      QUEUED: 5
+      TIMEOUT: 30000
+      TOKEN: ${BROWSERLESS_TOKEN}
+      TZ: Asia/Shanghai
+    networks:
+      - allin-network
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  rsshub:
+    image: diygod/rsshub@sha256:54dc35b1c7f9cf08ad4089bb1a78daf8fea2e15e194b356daec2850ef2f625a9
+    container_name: allin-dev-rsshub
+    depends_on:
+      browserless:
+        condition: service_started
+    dns:
+      - 223.5.5.5
+      - 119.29.29.29
+    env_file:
+      - path: ./.env
+        required: true
+    environment:
+      CACHE_EXPIRE: 900
+      CACHE_TYPE: memory
+      NODE_ENV: production
+      NODE_EXTRA_CA_CERTS: /opt/certs/le-extra-ca.pem
+      PROXY_URI: ${PROXY_URL:-}
+      PUPPETEER_WS_ENDPOINT: ws://browserless:3000?token=${BROWSERLESS_TOKEN}
+      TZ: Asia/Shanghai
+    volumes:
+      - ./certs/le-extra-ca.pem:/opt/certs/le-extra-ca.pem:ro
+    networks:
+      - allin-network
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  allin-one:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: allin-one:dev
+    container_name: allin-dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rsshub:
+        condition: service_started
+      browserless:
+        condition: service_started
+    dns:
+      - 223.5.5.5
+      - 119.29.29.29
+    environment:
+      DATABASE_URL: postgresql://allinone:allinone@postgres:5432/allinone
+      DB_POOL_SIZE: 10
+      DB_MAX_OVERFLOW: 5
+      RSSHUB_URL: http://rsshub:1200
+      BROWSERLESS_URL: http://browserless:3000
+      BROWSERLESS_TOKEN: ${BROWSERLESS_TOKEN}
+      HTTP_PROXY: ${PROXY_URL:-}
+      HTTPS_PROXY: ${PROXY_URL:-}
+      NO_PROXY: localhost,127.0.0.1,rsshub,browserless,postgres,192.168.1.103
+      LOG_LEVEL: INFO
+      TZ: Asia/Shanghai
+    ports:
+      - "192.168.1.103:8010:8000"
+    volumes:
+      - ./backend/app:/app/app:ro
+      - ./data:/app/data
+      - ./.env:/app/.env
+      # 【隔离红线】无 docker.sock、无 /project 挂载（对比生产 compose）
+    networks:
+      - allin-network
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2g
+        reservations:
+          memory: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  allin-worker-pipeline:
+    image: allin-one:dev
+    container_name: allin-dev-worker-pipeline
+    command:
+      - python
+      - -m
+      - procrastinate
+      - --app=app.tasks.procrastinate_app.proc_app
+      - worker
+      - --concurrency=4
+      - --queues=pipeline
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rsshub:
+        condition: service_started
+      browserless:
+        condition: service_started
+    dns:
+      - 223.5.5.5
+      - 119.29.29.29
+    environment:
+      DATABASE_URL: postgresql://allinone:allinone@postgres:5432/allinone
+      DB_POOL_SIZE: 6
+      DB_MAX_OVERFLOW: 4
+      RSSHUB_URL: http://rsshub:1200
+      BROWSERLESS_URL: http://browserless:3000
+      BROWSERLESS_TOKEN: ${BROWSERLESS_TOKEN}
+      HTTP_PROXY: ${PROXY_URL:-}
+      HTTPS_PROXY: ${PROXY_URL:-}
+      NO_PROXY: localhost,127.0.0.1,rsshub,browserless,postgres,192.168.1.103
+      LOG_LEVEL: INFO
+      TZ: UTC
+    volumes:
+      - ./backend/app:/app/app:ro
+      - ./data:/app/data
+      - ./.env:/app/.env:ro
+    networks:
+      - allin-network
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2g
+        reservations:
+          memory: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"from app.core.database import SessionLocal; from sqlalchemy import text; s=SessionLocal(); s.execute(text('SELECT 1')); s.close()\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  allin-worker-scheduled:
+    image: allin-one:dev
+    container_name: allin-dev-worker-scheduled
+    command:
+      - python
+      - -m
+      - procrastinate
+      - --app=app.tasks.procrastinate_app.proc_app
+      - worker
+      - --concurrency=2
+      - --queues=scheduled
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rsshub:
+        condition: service_started
+      browserless:
+        condition: service_started
+    dns:
+      - 223.5.5.5
+      - 119.29.29.29
+    environment:
+      DATABASE_URL: postgresql://allinone:allinone@postgres:5432/allinone
+      DB_POOL_SIZE: 4
+      DB_MAX_OVERFLOW: 2
+      RSSHUB_URL: http://rsshub:1200
+      BROWSERLESS_URL: http://browserless:3000
+      BROWSERLESS_TOKEN: ${BROWSERLESS_TOKEN}
+      HTTP_PROXY: ${PROXY_URL:-}
+      HTTPS_PROXY: ${PROXY_URL:-}
+      NO_PROXY: localhost,127.0.0.1,rsshub,browserless,postgres,192.168.1.103
+      LOG_LEVEL: INFO
+      TZ: UTC
+    volumes:
+      # Songloft 行为提取只读挂载（与生产一致；只读，无生产写入风险）
+      - /opt/songloft/data/logs:/songloft/logs:ro
+      - /opt/songloft/data/jsplugins_data/stats/data:/songloft/stats:ro
+      - ./backend/app:/app/app:ro
+      - ./data:/app/data
+      - ./.env:/app/.env:ro
+    networks:
+      - allin-network
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1g
+        reservations:
+          memory: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"from app.core.database import SessionLocal; from sqlalchemy import text; s=SessionLocal(); s.execute(text('SELECT 1')); s.close()\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  allin-mcp:
+    image: allin-one:dev
+    container_name: allin-dev-mcp
+    command:
+      - sh
+      - -c
+      - pip install --quiet 'akshare>=1.18.52' 2>/dev/null; exec python mcp_server.py
+    depends_on:
+      postgres:
+        condition: service_healthy
+    dns:
+      - 223.5.5.5
+      - 119.29.29.29
+    environment:
+      DATABASE_URL: postgresql://allinone:allinone@postgres:5432/allinone
+      DB_POOL_SIZE: 3
+      DB_MAX_OVERFLOW: 2
+      MCP_TRANSPORT: http
+      MCP_PORT: "8001"
+      TZ: UTC
+    ports:
+      - "192.168.1.103:8011:8001"
+    volumes:
+      - ./backend/app:/app/app:ro
+      - ./backend/mcp_server.py:/app/mcp_server.py:ro
+      - ./.env:/app/.env:ro
+    networks:
+      - allin-network
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512m
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

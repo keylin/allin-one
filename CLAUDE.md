@@ -53,11 +53,20 @@ docker compose up -d --build
 ./deploy-home-server.sh          # 全流程：rsync → 构建 → 用新镜像跑迁移 → up -d → 健康检查；镜像源拉不动时自动切换候选源
 ./deploy-home-server.sh quick    # 增量：rsync + force-recreate 四个应用容器，秒级生效（仅纯后端代码改动，见下）
 ./deploy-home-server.sh status   # 容器状态
+
+# 开发环境（本机 dev 实例，与生产完全隔离，见下「开发环境」段）
+./deploy-dev.sh                  # 部署主工作树当前分支到 dev（API 8010 / MCP 8011）
+./deploy-dev.sh deploy <branch>  # 部署指定分支（独立 detached worktree，不动主工作树）
+./deploy-dev.sh quick [branch]   # 增量：纯后端代码改动，秒级
+./deploy-dev.sh sync-data        # 生产 → dev 单向数据同步（手动触发，重建 dev 库）
+./deploy-dev.sh status           # dev 容器状态
 ```
 
 **增量 vs 全量**：四个应用容器（`allin-one` / 两 worker / `allin-mcp`）的 compose 已配 `./backend/app:/app/app:ro` 只读代码卷（mcp 另挂 `mcp_server.py`），代码来自挂载而非镜像。**纯后端代码、无 requirements/前端/迁移变更**走 `quick`（rsync + recreate，跳过构建，~30s）；涉及依赖、前端产物或数据库迁移一律走全流程 `deploy`。`quick` 会**自愈代码卷挂载**：compose 缺挂载时由 `ensure_code_mounts` 幂等注入（备份 `.pre-mounts.bak` → 注入 → `compose config` 校验 → 失败回滚），全新环境可直接跑 quick，无需手工编辑机器本地 compose。代码卷配置随仓库脚本走，机器本地 compose 仍被 rsync 排除、不被覆盖。
 
 生产目录 `/opt/allin-one` 是仓库的 rsync 镜像，不是 git checkout；其中 `docker-compose.home-server.yml`、`.env`、`.restic-password`、`.backup.env` 是机器本地文件，不在仓库、不会被同步覆盖。**发版一律跑 `deploy-home-server.sh`（全流程或 quick），不要手工 rsync / docker build**。备份脚本 `scripts/backup-home-server.sh`（pg_dump + data/ → restic，见 `docs/system_design.md` §9.3）**手动运行**；systemd timer 已装但按用户决定停用。
+
+**开发环境（dev 实例，2026-12-26 起，D51）**：`deploy-dev.sh` + `docker-compose.dev.yml`（进仓库）固化本机 dev 实例：目录 `/opt/allin-one-dev`，容器 `allin-dev-*`，镜像 `allin-one:dev`，端口 API **8010** / MCP **8011** / PG 调试 127.0.0.1:5433。分支经独立 detached worktree（`/opt/allin-one-dev-src`，脚本专用）检出，**不动主工作树的分支与未提交内容**；部署的是已提交代码，新文件须先 commit。隔离红线：独立网络 / PG 卷 / data 目录；dev compose **不挂 docker.sock、不挂 /project compose/.env**（应用内重建容器的代码路径在 dev 显式降级）；脚本硬性拒绝目标为生产目录。数据经 `scripts/dev-sync-data.sh` **单向手动同步**（生产只读 pg_dump + rsync；不装 timer，用户决定）：重建 dev 库 → restore → rsync data/ → **消毒**（Songloft 凭证 base_url 置空——dev 的音乐收藏/编辑/删除写穿显式 400，绝不写真实 Songloft；`schedule_enabled` 全关——dev 不自动采集，手动采集与 dev UI 重新启用不受影响；清空 Procrastinate 待执行任务——不重放生产队列）→ dev 镜像跑迁移 → 启动 → 行数比对。每次同步重建 dev 库，dev 自造测试数据会被冲掉。`.env`/`certs` 首次运行自动从生产拷贝（`CREDENTIAL_ENCRYPTION_KEY` 必须与生产一致，否则快照中的加密凭证解不开）。
 
 ## 代码规范
 
