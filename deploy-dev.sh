@@ -141,6 +141,7 @@ sync_source() {
         --exclude '.env' \
         --exclude '.restic-password' \
         --exclude '.backup.env' \
+        --exclude '.last-sync' \
         --exclude 'data' \
         --exclude 'certs' \
         --exclude 'restore' \
@@ -161,6 +162,10 @@ sync_source() {
         echo "$changed" | sed 's/^/        /'
         ok "已同步 $(echo "$changed" | wc -l | tr -d ' ') 个文件"
     fi
+    # 基建不随分支走：compose 恒取当前仓库版本。旧分支可能不含本文件，
+    # rsync --delete 会把它从 dev 目录删掉；分支只提供应用代码，拓扑由当前基建定义。
+    [ -f "$SRC_REPO/$COMPOSE_FILE" ] || { err "仓库缺 $COMPOSE_FILE"; exit 1; }
+    cp "$SRC_REPO/$COMPOSE_FILE" "$DEV_DIR/$COMPOSE_FILE"
     # compose 必须是 dev 版（防误用生产 compose 起同名容器）
     grep -q '^name: allin-one-dev' "$DEV_DIR/$COMPOSE_FILE" || {
         err "$DEV_DIR/$COMPOSE_FILE 不是 dev compose（name: allin-one-dev）"; exit 1;
