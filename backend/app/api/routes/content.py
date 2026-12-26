@@ -2029,7 +2029,9 @@ async def upload_content(
 
 @router.post("/memo")
 def create_memo(body: MemoCreateRequest, db: Session = Depends(get_db)):
-    """站点备忘快速录入 —— 标题可空、正文必填、可带标签，落为 `kind=note` 且 `status=inbox`（goal/40-流程 §1.7）"""
+    """站点备忘快速录入 —— 标题可空、正文必填、可带标签，落为 `kind=note`。
+
+    待办状态已退役（D50）：备忘是时间线记录，不再写 inbox/processed。"""
     from app.services.library_export import export_library_item
 
     text_body = (body.content or "").strip()
@@ -2061,7 +2063,6 @@ def create_memo(body: MemoCreateRequest, db: Session = Depends(get_db)):
     db.add(item)
     db.flush()
 
-    set_attitude(db, item, "status", "inbox", origin="manual")
     if body.tags:
         clean_tags = [t.strip() for t in body.tags if t and t.strip()]
         if clean_tags:
@@ -2788,13 +2789,7 @@ def submit_judgment(
         meta=meta or None,
     )
 
-    should_mark_processed = (
-        body.mark_processed
-        if body.mark_processed is not None
-        else (item.kind == ContentKind.NOTE.value)
-    )
-    if should_mark_processed and item.kind == ContentKind.NOTE.value:
-        set_attitude(db, item, "status", "processed", origin=origin)
+    # D50：待办状态退役，研判不再自动写 note processed（mark_processed 参数保留兼容、忽略）
 
     db.commit()
     export_library_item(db, item)
