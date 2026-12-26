@@ -224,10 +224,14 @@ def list_items(
     leads_only: bool = False,
     unread_only: bool = False,
     film_kind: str = "",
+    artist: str = "",
+    album: str = "",
     genre: str = "",
+    tag: str = "",
     year_from: int = 0,
     year_to: int = 0,
     in_emby: str = "",
+    in_library: str = "",
     limit: int = 20,
     offset: int = 0,
 ) -> str:
@@ -235,13 +239,15 @@ def list_items(
 
     - Leave `kind` empty to query the information feed (`post`, `brief`, `note`).
     - Pass `kind="film"` for the personal film library (supports `status` in unmarked/backlog/want/watching/watched/dropped, `film_kind` in movie/series, `genre`, `year_from`, `year_to`, `in_emby`, `limit` up to 500).
+    - Pass `kind="music"` for the music library (supports `artist`, `album`, `genre`, `tag`, `year_from`, `year_to`, `in_library`, `favorites_only`, `keyword`, `limit` up to 500; returns track metadata, `songloft_id`, play counts, rating/tags/note).
     - Pass `kind="book"`, `"doc"`, `"note"` (e.g. `status="inbox"` for unprocessed memos), `"bookmark"`, `"file"`, or comma-separated kinds / `"all"`.
     """
     import sqlalchemy as sa
     from sqlalchemy import or_
 
     is_film_only = kind.strip() == ContentKind.FILM.value
-    max_lim = 500 if is_film_only else 100
+    is_music_only = kind.strip() == ContentKind.MUSIC.value
+    max_lim = 500 if (is_film_only or is_music_only) else 100
     limit = max(1, min(limit, max_lim))
     offset = max(0, offset)
 
@@ -325,6 +331,71 @@ def list_items(
                     f = serialize_film(content, state=st, events=ev_map.get(content.id, []), brief=True)
                     f.pop("poster_url", None)
                     items.append(f)
+                return json.dumps(
+                    {
+                        "items": items,
+                        "total_count": total_count,
+                        "offset": offset,
+                        "returned": len(items),
+                        "has_more": offset + len(items) < total_count,
+                    },
+                    ensure_ascii=False,
+                    default=str,
+                )
+
+            if is_music_only:
+                from app.services.music_library import serialize_music
+
+                query = (
+                    db.query(ContentItem, ItemState)
+                    .outerjoin(ItemState, ItemState.content_id == ContentItem.id)
+                    .filter(ContentItem.kind == ContentKind.MUSIC.value)
+                )
+                if artist:
+                    query = query.filter(ContentItem.raw_data["artist"].astext == artist)
+                if album:
+                    query = query.filter(ContentItem.raw_data["album"].astext == album)
+                if genre:
+                    query = query.filter(ContentItem.raw_data["genre"].astext == genre)
+                if tag:
+                    query = query.filter(ItemState.tags.any(tag))
+                if year_from:
+                    query = query.filter(ContentItem.raw_data["year"].astext.cast(sa.Integer) >= year_from)
+                if year_to:
+                    query = query.filter(ContentItem.raw_data["year"].astext.cast(sa.Integer) <= year_to)
+                if in_library.lower() == "true":
+                    query = query.filter(ContentItem.raw_data["songloft"]["in_library"].astext == "true")
+                elif in_library.lower() == "false":
+                    query = query.filter(
+                        or_(
+                            ContentItem.raw_data["songloft"]["in_library"].astext.is_(None),
+                            ContentItem.raw_data["songloft"]["in_library"].astext != "true",
+                        )
+                    )
+                if favorites_only:
+                    query = query.filter(ItemState.favorited_at.isnot(None))
+                if keyword:
+                    query = apply_search_filter(
+                        query, keyword, kinds=[ContentKind.MUSIC.value], hide_promoted_post=False
+                    )
+                total_count = query.count()
+                rows = (
+                    query.order_by(
+                        ContentItem.raw_data["songloft"]["last_played_at"].astext.desc().nulls_last(),
+                        ContentItem.title.asc(),
+                        ContentItem.id.asc(),
+                    )
+                    .offset(offset)
+                    .limit(limit)
+                    .all()
+                )
+                items = []
+                for content, st in rows:
+                    m = serialize_music(content, state=st)
+                    m.pop("contexts", None)
+                    m.pop("cover_asset_id", None)
+                    m.pop("songloft_url", None)
+                    items.append(m)
                 return json.dumps(
                     {
                         "items": items,
@@ -534,7 +605,7 @@ def get_item(content_id: str) -> str:
                 "pipeline_status": item.pipeline_status,
                 "body": body_text,
                 "truncated": truncated,
-                "raw_data": item.raw_data if item.kind in ("film", "book", "bookmark", "brief") else None,
+                "raw_data": item.raw_data if item.kind in ("film", "music", "book", "bookmark", "brief") else None,
                 "analysis_result": _extract_analysis(item),
                 "state": {
                     "status": st.status,
@@ -677,6 +748,17 @@ def mark_items(
                             results.append({"ok": False, "error": "; ".join(errs), "content_id": content.id})
                             continue
                     else:
+                        if (
+                            content.kind == ContentKind.MUSIC.value
+                            and "favorite" in entry
+                            and entry["favorite"] is not None
+                            and not item_origin.startswith("sync:")
+                        ):
+                            import asyncio
+                            from app.services import songloft_manage
+                            asyncio.run(
+                                songloft_manage.sync_favorite_to_songloft(db, content, bool(entry["favorite"]))
+                            )
                         for f in ATTITUDE_FIELDS:
                             if f in entry:
                                 set_attitude(db, content, f, entry[f], origin=item_origin)
@@ -1147,6 +1229,36 @@ def _health_window(time_range: str) -> tuple[datetime | None, str | None]:
 
 
 @mcp.tool(annotations={"readOnlyHint": True})
+def get_music_signals(window_days: int = 30, content_id: str = "", in_library_only: bool = False) -> str:
+    """Music listening signals computed read-time from play events + aggregate facts (D43/D45).
+
+    Per track: `songloft_id`, metadata (`title/artist/album/genre/year/duration/in_library`),
+    plays in window, outcome counts (completed/skipped/stopped/unknown), skip_rate
+    (denominator = completed+skipped only), avg listened seconds, last played, CST hour histogram,
+    aggregate play_count (CAVEAT: miot completions + web starts, skips NOT included — per-play
+    events are the only skip evidence), favorited/rating/tags/note.
+    Library: totals, outcome distribution, top artists by plays.
+    Use for recommendation curation; always pull fresh (no cached taste profiles).
+
+    Args:
+        window_days: Event window (1-365, default 30).
+        content_id: Optional single track; empty = whole library.
+        in_library_only: If True, exclude removed/manual tracks not playable in Songloft.
+    """
+    try:
+        from app.services.music_signals import compute_music_signals
+        with get_db() as db:
+            return json.dumps(
+                compute_music_signals(
+                    db, max(1, min(window_days, 365)), content_id or None, in_library_only=in_library_only
+                ),
+                ensure_ascii=False, default=str,
+            )
+    except Exception as e:
+        return _internal_error("get_music_signals", e)
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
 def get_system_health(time_range: str = "7d") -> str:
     """One-call answer to "is anything silently broken?". Start here for any ops question.
 
@@ -1154,14 +1266,17 @@ def get_system_health(time_range: str = "7d") -> str:
     - overall: "healthy" / "warning" / "error"
     - sources.problems: collecting sources that keep failing or have a high 7-day failure rate
       (reasons included). Source health always uses a fixed 7-day window.
-    - sync.problems: sync/push sources (Emby, Bilibili, WeChat Read, ...) whose last sync failed,
-      is stalled, lacks a credential, or whose auto-sync has fallen behind.
+    - sync.problems: sync/push sources (Emby, Bilibili, WeChat Read, Songloft, ...) whose last sync
+      failed, is stalled, lacks a credential, or whose auto-sync has fallen behind.
     - background_jobs.failed: periodic tasks (daily report, cleanup, scheduler heartbeat...) that
       failed within time_range. still_failing=true means it has not succeeded since — these are
       failures no source-level record would ever show. retired=true means the task no longer
       exists in code (leftover history, ignored by overall). The queue keeps no exception text; the
       reason is in the worker container logs.
     - background_jobs.stuck: jobs in "doing" for over an hour.
+    - periodic_tasks.problems: registered low-frequency tasks (periodic_registry, D47) that should
+      have run but did not — last durable success older than 3x interval, or never succeeded.
+      Covers the "silently never ran" hole that background_jobs (failure-only) cannot see.
 
     Follow up with get_source_health (one source, with run history) or get_recent_failures
     (chronological error messages).

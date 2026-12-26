@@ -26,6 +26,7 @@ from app.api.routes import (
     export as export_router,
     finance,
     library,
+    music,
     opml,
     sources,
     sync,
@@ -204,6 +205,7 @@ app.include_router(library.router, prefix="/api/library", tags=["library"])
 app.include_router(timeline.router, prefix="/api/timeline", tags=["timeline"])
 app.include_router(system_settings.router, prefix="/api/settings", tags=["settings"])
 app.include_router(finance.router, prefix="/api/finance", tags=["finance"])
+app.include_router(music.router, prefix="/api/music", tags=["music"])
 app.include_router(credentials.router, prefix="/api/credentials", tags=["credentials"])
 app.include_router(bilibili_auth.router, prefix="/api/credentials/bilibili", tags=["credentials"])
 

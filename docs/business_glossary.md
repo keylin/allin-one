@@ -61,11 +61,13 @@
 | `sync.douban_books` | user | 豆瓣书单同步 | **未实现**（只占枚举值，不允许建源） |
 | `sync.douban_movies` | user | 豆瓣影单同步 | **未实现**（影视库二期预留，不允许建源） |
 | `sync.emby` | user | Emby 媒体库同步 | Worker 内置 Fetcher 只读拉取 Emby 电影/剧集与观看状态，写入影视资料库；页面手动触发 + 每 30 分钟自动同步 |
+| `sync.songloft` | user | Songloft 曲库同步 | Worker 内置 Fetcher 只读拉取 Songloft 曲库与聚合播放事实，写入音乐资料库；每 30 分钟自动同步。行为日志（跳过/实听时长）由 worker 每日 periodic 经只读挂载提取（D45/D47），不走外部推送 |
 | `sync.zhihu` | user | 知乎收藏夹同步 | **未实现** |
 | `sync.github_stars` | user | GitHub Star 同步 | **未实现** |
 | `sync.twitter` | user | Twitter/X 推文同步 | **未实现**（`twitter` 凭证仅供 RSSHub 路由使用） |
 | `user.note` | user | 日常笔记 | 用户手动输入，通过 `/api/content/submit` 提交 |
 | `user.film` | user | 手工添加的影片 | 影视资料库手工/agent 添加的影片，经 TMDb 补元数据或片名+年份骨架 |
+| `user.music` | user | 手工音乐 | 音乐资料库手工归属容器（对齐 user.film，`POST /api/music/manual` 手工添加骨架与本地编辑/删除，D48） |
 | `file.upload` | user | 用户上传文件 | 文本/图片/文档，通过 `/api/content/upload` 上传 |
 | `system.notification` | user | 系统消息 | 系统通知 |
 
@@ -137,19 +139,22 @@ MediaType 现在仅用于 `MediaItem`（媒体项），不再是 ContentItem 或
 
 | 值 | 含义 | 主线 |
 |---|---|---|
-| `article` | 信息流条目（RSS / 网页抓取 / 账号采集），默认值 | 信息流 |
-| `audio` | 播客单集 | 信息流 |
-| `video` | 视频（平台同步 / 手动下载） | 资料库 |
-| `book` | 电子书 | 资料库 |
-| `film` | 影视（电影 / 剧集） | 资料库 |
+| `post` | 创作者的一次发布：文章 / 播客单集 / 在线视频（D33 合并），默认值 | 信息流 |
+| `brief` | the-one 认知产物投递副本（简报 / 市场扫描） | 信息流（不进流水线） |
+| `film` | 影视（电影 / 剧集，TMDb / Emby 身份） | 资料库 |
+| `music` | 本地曲库曲目（Songloft 库存；曲目级条目，专辑/艺人是分面）D43 | 资料库 |
+| `book` | 图书（微信读书 / Apple Books / Kindle） | 资料库 |
+| `doc` | 文档库（收藏晋升 / 外部导入的永久文章） | 资料库 |
+| `note` | 备忘（inbox → processed） | 资料库 |
 | `bookmark` | 浏览器书签 | 资料库 |
-| `note` | 用户笔记 | 资料库 |
-| `file` | 用户上传 / 目录扫描的文件 | 资料库 |
+| `file` | 真正独立的文件（上传 / 手动视频下载 / 收藏提升出的图片） | 资料库 |
+
+（2026-12-20 按 kinds.py 现行注册表校正；旧 article/audio/video 已于 D33 合并为 post。）
 
 - **两条主线**：信息流是时效性内容，会过期、按保留期清理；资料库是用户的长期资产，永不自动清理。
-- **信息流口径** `FEED_SCOPE`：通用内容列表、未读数、全部已读、仪表盘、日报周报、MCP `list_content` 都带这个过滤，排除有专属页面的资料库领域（目前是 `film`）。
-- 影片跨 `sync.emby` / `user.film` 两个数据源，全局唯一性由部分唯一索引 `uq_content_film_external`（`external_id WHERE kind='film'`）保证。
-- 与 `MediaType` 的区别：MediaType 描述一个媒体项是什么文件；ContentKind 描述一条内容属于哪个领域。一篇带视频的 RSS 文章仍是 `article`。
+- **信息流口径** `FEED_SCOPE`：由 kinds.py 的 `in_feed` 策略字段生成（当前 = post / brief），通用内容列表、未读数、仪表盘、MCP `list_items` 未指定 kind 时都带这个过滤；资料库领域有专属页面，不进信息流。
+- 影片跨 `sync.emby` / `user.film` 两个数据源，全局唯一性由部分唯一索引 `uq_content_film_external`（`external_id WHERE kind='film'`）保证。音乐当前单源（sync.songloft），唯一性靠通用 `uq_source_external`；跨源手工合并需要时再加 partial index（D43 双向门）。
+- 领域身份不表示文件载体：一篇带视频的 RSS 文章仍是 `post`；播客/在线音频是 `post`，本地曲库曲目才是 `music`（D33/D43 边界）。
 
 ### 3.5 PipelineStatus (流水线状态)
 

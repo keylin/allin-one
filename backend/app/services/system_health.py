@@ -23,7 +23,9 @@ from app.models.content import CollectionRecord, ContentItem, SourceConfig
 from app.models.credential import PlatformCredential
 from app.models.source_types import Runner, get_spec, is_schedulable
 from app.models.sync_progress import SyncTaskProgress
+from app.models.system_setting import SystemSetting
 from app.services.sync.runner import STALE_AFTER
+from app.tasks.periodic_registry import last_success_key, standard_specs
 
 # 数据源健康的失败率统计窗口
 SOURCE_HEALTH_WINDOW_DAYS = 7
@@ -416,6 +418,51 @@ def recent_failures(db: Session, since: datetime, limit: int = 30,
     return events[:limit]
 
 
+def periodic_freshness(db: Session) -> dict:
+    """注册表驱动的「该跑没跑」判定（D47）—— background_jobs 只看失败过的任务，
+    periodic 入队静默断掉 / 任务从未跑过没有失败记录，这里按声明周期兜住。
+
+    standard 类：最近成功（durable kv，不受作业 7 天清理影响）超 3×interval 或从未成功 → problem。
+    heartbeat 类不在此判（沿用 background_jobs 失败判定）。
+    """
+    now = utcnow()
+    problems = []
+    specs = standard_specs()
+    for spec in specs:
+        # 挂源的任务：源被主动停用 → 不判新鲜度（意图可见，不算故障）；源不存在 → 仍判（声明了却没建）
+        if spec.source_type:
+            src = db.query(SourceConfig).filter(
+                SourceConfig.source_type == spec.source_type
+            ).first()
+            if src and not src.is_active:
+                continue
+        row = db.get(SystemSetting, last_success_key(spec.task_name))
+        last_ok = None
+        if row and row.value:
+            try:
+                last_ok = datetime.fromisoformat(row.value)
+            except ValueError:
+                pass
+        task_short = spec.task_name.rsplit(".", 1)[-1]
+        if last_ok is None:
+            problems.append({
+                "task": task_short,
+                "task_name": spec.task_name,
+                "description": spec.description,
+                "problem": "登记了定时任务但从未成功过（或成功时刻记录缺失）",
+                "last_success_at": None,
+            })
+        elif now - last_ok > spec.interval * 3:
+            problems.append({
+                "task": task_short,
+                "task_name": spec.task_name,
+                "description": spec.description,
+                "problem": f"预期每 {spec.interval} 一次，已 {now - last_ok} 没有成功",
+                "last_success_at": _iso(last_ok),
+            })
+    return {"total": len(specs), "problems": problems}
+
+
 def system_health(db: Session, since: datetime) -> dict:
     """一次调用回答「现在有什么坏了」：只列出有问题的部分，健康的只给计数"""
     sh = source_health(db)
@@ -428,7 +475,10 @@ def system_health(db: Session, since: datetime) -> dict:
     jobs = background_jobs(db, since)
     failing_jobs = [j for j in jobs["failed"] if j["still_failing"]]
 
-    if any(s["health"] == "error" for s in problem_sources) or failing_jobs or jobs["stuck"] or problem_syncs:
+    periodic = periodic_freshness(db)
+
+    if (any(s["health"] == "error" for s in problem_sources) or failing_jobs or jobs["stuck"]
+            or problem_syncs or periodic["problems"]):
         overall = "error"
     elif problem_sources or any(not j["retired"] for j in jobs["failed"]):
         overall = "warning"
@@ -451,4 +501,5 @@ def system_health(db: Session, since: datetime) -> dict:
             "problems": problem_syncs,
         },
         "background_jobs": jobs,
+        "periodic_tasks": periodic,
     }

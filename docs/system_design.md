@@ -638,6 +638,7 @@ class ContentEnricher:
 | `/api/video/sync` | `sync.bilibili` | setup / status / sync (视频元数据) |
 | `/api/bookmark/sync` | `sync.safari_bookmarks`, `sync.chrome_bookmarks` | setup / status / sync (书签) |
 | `/api/films/sync/setup` | `sync.emby` | 仅 setup；拉取由 internal Fetcher 完成（`app/services/sync/emby.py`） |
+| `/api/sync/setup?source_type=sync.songloft` | `sync.songloft` | 曲库同步由 internal Fetcher 完成（`app/services/sync/songloft.py`，每 30 分钟）；行为提取是独立 periodic 任务（`extract_songloft_behavior`，每日 04:10，经 scheduled worker 只读挂载，D45/D47） |
 
 **同步流程** (三步式):
 1. `POST /setup?source_type=sync.xxx` — 获取或创建 SourceConfig，返回 source_id
@@ -802,6 +803,23 @@ GET    /api/content/{id}/chat/history  → AI 对话历史
 PUT    /api/content/{id}/chat/history  → 更新对话历史
 DELETE /api/content/{id}/chat/history  → 清除对话历史
 POST   /api/content/{id}/chat          → AI 对话
+```
+
+#### Music（音乐资料库，D43/D48）
+```
+GET    /api/music/                     → 曲目列表 ?q=&artist=&album=&genre=&decade=&tag=&min_rating=&scope=&in_library=&favorited=&sort=last_played|play_count|rating|added|title|artist&page=&page_size=
+GET    /api/music/facets               → 艺人/专辑/风格/年代/标签分面计数 + 在库/已移除/手工/已评分统计
+GET    /api/music/stats                → 曲目/在库/手工/已移除/播放事件/收藏计数 + songloft_base_url
+GET    /api/music/signals              → 读时信号 ?window_days=&content_id=（含曲目元数据/songloft_id + 完成度/跳过率/实听/时段直方图）
+GET    /api/music/playlists            → Songloft 歌单只读列表（normal + radio，带 songloft_url）
+GET    /api/music/playlists/{pid}/songs → 指定歌单曲目列表（关联本地 content_id / 封面 / 收藏 / 评分）
+GET    /api/music/{id}                 → 详情（元数据 + songloft 事实/外链 + 最近逐次收听事件 + 收藏/评分/标签/备注）
+PUT    /api/music/{id}/meta            → 元数据编辑（同步曲目三字段全集写穿 Songloft + 本地更新；手工记录本地更新含 year/genre，D48/D48a）
+POST   /api/music/{id}/remove          → 从曲库移除（Songloft batch-delete delete_files=false + 本地 in_library=false，保留文件与历史）
+POST   /api/music/batch-remove         → 批量从曲库移除（同上）
+POST   /api/music/manual               → 添加手工曲目骨架（user.music 源，manual:* 命名空间）
+DELETE /api/music/manual/{id}          → 删除手工曲目记录（级联事件；同步记录拒绝）
+标记走通用 POST /api/content/{id}/mark（在库曲目 set:favorite 双向写穿 Songloft「收藏」歌单；rating/tags/note 事件投影）；封面走通用 GET /api/assets/{asset_id}
 ```
 
 #### Pipelines
@@ -979,10 +997,17 @@ async def check_and_collect_sources(timestamp):
 
 # 注意：cron 表达式一律是 UTC。下面括号里是对应的北京时间。
 
-# 内置同步型数据源的自动同步 - 每 10 分钟检查，按注册表 auto_sync_minutes 到期发起（目前只有 Emby，30 分钟）
+# 内置同步型数据源的自动同步 - 每 10 分钟检查，按注册表 auto_sync_minutes 到期发起（Emby / Songloft，各 30 分钟）
 @proc_app.periodic(cron="*/10 * * * *")
 @proc_app.task(queue="scheduled", queueing_lock="auto_sync_sources")
 async def auto_sync_sources(timestamp): ...
+
+# Songloft 行为证据提取 - 20:10 UTC (04:10 CST)，D45/D47。双源只读挂载（文件日志 + stats 插件），
+# 服务层直写 captures + played 事件；写 sync_task_progress（_trigger=auto）；成功写 periodic_last_success kv。
+# 契约：前置条件不满足必须 failed，禁止静默 skip。新鲜度判定见 periodic_registry + system_health.periodic_freshness。
+@proc_app.periodic(cron="10 20 * * *")
+@proc_app.task(queue="scheduled", queueing_lock="extract_songloft_behavior")
+async def extract_songloft_behavior(timestamp): ...
 
 # 日报 (0 14 * * *) / 周报 (0 1 * * 1)：2026-09-20 停用，定义在 scheduled_tasks.py 里注释保留。
 # 此前从未成功过：get_llm_config() 在未配置 LLM Key 时 raise，而 report_tasks 期望的是静默降级。

@@ -6,6 +6,7 @@ export function getSyncStatus() {
 
 export { setupEbookSync } from './ebook'
 export { setupFilmSync } from './films'
+export { setupMusicSync } from './music'
 
 export function setupVideoSync(sourceType = 'sync.bilibili') {
   return api.post('/sync/setup', { source_type: sourceType })

@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     LOG_DIR: str = "data/logs"
     INLINE_ASSET_MAX_BYTES: int = 5 * 1024 * 1024  # 5MB 阈值（D26）：小于进 PG bytea，否则进 blobs
 
+    # Songloft 行为提取（D45）：worker 只读挂载路径（机器本地 compose 注入，缺挂载任务显式失败）
+    SONGLOFT_LOGS_DIR: str = "/songloft/logs"
+    SONGLOFT_STATS_DIR: str = "/songloft/stats"
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"

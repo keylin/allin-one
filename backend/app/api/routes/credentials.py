@@ -19,7 +19,7 @@ from app.schemas.base import error_response
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-_MASK_PATTERN = re.compile(r'^\*{3}\w{0,4}$')
+_MASK_PATTERN = re.compile(r'^(\*{3}\w{0,4}|[^:]+:\*{3})$')
 
 
 async def _validate_credential(cred: PlatformCredential) -> tuple[str | None, dict]:
@@ -114,6 +114,35 @@ async def _validate_credential(cred: PlatformCredential) -> tuple[str | None, di
             return "active", {"extra_info": new_extra}
         return "error", {"extra_info": new_extra, "_reason": "user_not_found"}
 
+    elif cred.platform == "songloft":
+        import json
+        from app.services.sync.songloft import SongloftClient
+
+        extra = cred.extra_info if isinstance(cred.extra_info, dict) else {}
+        base_url = (extra.get("base_url") or "").rstrip("/")
+        try:
+            parsed = json.loads(plain_data) if plain_data else {}
+        except (json.JSONDecodeError, TypeError):
+            parsed = {}
+        username = (parsed.get("username") or "").strip() if isinstance(parsed, dict) else ""
+        password = (parsed.get("password") or "") if isinstance(parsed, dict) else ""
+        if not base_url or not username or not password:
+            return "expired", {"_reason": "missing_fields"}
+        client = SongloftClient(base_url, username, password)
+        try:
+            await client.login()
+            songs_page = await client.get("/songs", {"limit": 1, "offset": 0})
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code in (401, 403):
+                return "expired", {"_reason": "expired"}
+            raise
+        finally:
+            await client.close()
+        new_extra = {**extra, "base_url": base_url, "username": username}
+        if songs_page.get("total") is not None:
+            new_extra["songs_total"] = songs_page["total"]
+        return "active", {"extra_info": new_extra}
+
     else:
         return None, {}
 
@@ -132,7 +161,16 @@ def _credential_to_response(cred: PlatformCredential, db: Session) -> dict:
     ).scalar() or 0
 
     data = CredentialResponse.model_validate(cred).model_dump()
-    data["credential_data"] = _mask_value(decrypt_credential(cred.credential_data))
+    plain = decrypt_credential(cred.credential_data)
+    if cred.platform == "songloft":
+        import json
+        try:
+            u = (json.loads(plain) or {}).get("username") or ""
+            data["credential_data"] = f"{u}:***" if u else "***"
+        except Exception:
+            data["credential_data"] = "***"
+    else:
+        data["credential_data"] = _mask_value(plain)
     data["source_count"] = source_count
     return data
 
@@ -220,9 +258,9 @@ async def create_credential(body: CredentialCreate, db: Session = Depends(get_db
     if cred.status == "expired" and validation_reason:
         resp_data["validation_reason"] = validation_reason
         if validation_reason == "missing_fields":
-            msg = "凭证已保存，但信息不完整（微信读书缺少 wr_skey/wr_vid；Emby 缺少服务器地址）"
+            msg = "凭证已保存，但信息不完整（微信读书缺少 wr_skey/wr_vid；Emby/Songloft 缺少服务器地址或账号密码）"
         elif validation_reason == "expired":
-            msg = "凭证已保存，但验证未通过：Cookie/API key 已过期或无效，请重新获取"
+            msg = "凭证已保存，但验证未通过：Cookie/API key/账号密码无效或已过期，请检查后重试"
         else:
             msg = "凭证已保存，但验证未通过"
         return {"code": 0, "data": resp_data, "message": msg}
@@ -345,9 +383,19 @@ async def check_credential(credential_id: str, db: Session = Depends(get_db)):
 
     # 根据 reason 返回具体提示
     if reason == "missing_fields":
-        msg = "Cookie 不完整，缺少关键字段（wr_skey/wr_vid）。请从浏览器 Network 请求头获取完整 Cookie"
+        if cred.platform == "songloft":
+            msg = "凭证不完整，缺少服务器地址（extra_info.base_url）或用户名/密码"
+        elif cred.platform == "emby":
+            msg = "凭证不完整，缺少 Emby 服务器地址（extra_info.base_url）"
+        else:
+            msg = "Cookie 不完整，缺少关键字段（wr_skey/wr_vid）。请从浏览器 Network 请求头获取完整 Cookie"
     elif reason == "expired":
-        msg = "Cookie 已过期（有效期约 1.5 小时），请重新登录 weread.qq.com 获取"
+        if cred.platform == "songloft":
+            msg = "Songloft 登录被拒，请检查用户名与密码"
+        elif cred.platform == "emby":
+            msg = "Emby API 密钥无效或已被撤销"
+        else:
+            msg = "Cookie 已过期（有效期约 1.5 小时），请重新登录 weread.qq.com 获取"
     else:
         msg = "凭证已失效"
     return {"code": 0, "data": {"valid": False, "reason": reason or "expired"}, "message": msg}

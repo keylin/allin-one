@@ -196,6 +196,10 @@ function openItem(item) {
     router.push({ path: '/films', query: { q: item.title } })
     return
   }
+  if (item.kind === 'music') {
+    router.push({ path: '/music', query: { q: item.title } })
+    return
+  }
   detailContentId.value = item.id
   detailModalVisible.value = true
   incrementView(item.id).catch(() => {})

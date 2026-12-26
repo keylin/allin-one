@@ -42,11 +42,13 @@ class SourceType(str, Enum):
     SYNC_GITHUB_STARS = "sync.github_stars"
     SYNC_TWITTER = "sync.twitter"
     SYNC_EMBY = "sync.emby"
+    SYNC_SONGLOFT = "sync.songloft"
     # 本人记录与系统投递归属容器
     USER_NOTE = "user.note"
     USER_FILM = "user.film"
     USER_DOC = "user.doc"
     USER_FILE = "user.file"
+    USER_MUSIC = "user.music"
     SYSTEM_NOTIFICATION = "system.notification"
 
 
@@ -124,6 +126,13 @@ SOURCE_TYPES: dict[str, SourceTypeSpec] = {
             captures_raw=True, credential_required=True, domain="film", auto_sync_minutes=30,
             panel=SyncPanel("Emby", "film", "从 Emby 媒体库同步电影/剧集与播放事件（只读，每 30 分钟自动同步）", "internal"),
         ),
+        # D43/D45: Songloft 曲库同步（只读 REST）；行为日志由 worker periodic 经 ro 挂载提取，
+        # 不走外部推送（accepts_push 双向门推迟）
+        SourceTypeSpec(
+            SourceType.SYNC_SONGLOFT, "Songloft", _U, Runner.SYNCER, _K.MUSIC,
+            captures_raw=True, credential_required=True, domain="music", auto_sync_minutes=30,
+            panel=SyncPanel("Songloft", "music", "从 Songloft 同步曲库与播放事实（只读，每 30 分钟）；行为日志由 worker 每日提取", "internal"),
+        ),
 
         # ---- 外部推送型（关于我的数据，存 captures 原件）----
         SourceTypeSpec(
@@ -149,6 +158,7 @@ SOURCE_TYPES: dict[str, SourceTypeSpec] = {
         SourceTypeSpec(SourceType.USER_FILM, "手工影片", _U, Runner.NONE, _K.FILM, domain="film"),
         SourceTypeSpec(SourceType.USER_DOC, "文档库", _U, Runner.NONE, _K.DOC),
         SourceTypeSpec(SourceType.USER_FILE, "个人文件", _U, Runner.NONE, _K.FILE),
+        SourceTypeSpec(SourceType.USER_MUSIC, "手工音乐", _U, Runner.NONE, _K.MUSIC, domain="music"),
         # D17: system.notification 默认 kind 为 brief（STREAM − 流水线，按保留期清理）
         SourceTypeSpec(SourceType.SYSTEM_NOTIFICATION, "系统简报", _N, Runner.NONE, _K.BRIEF),
 
@@ -215,7 +225,7 @@ def auto_sync_specs() -> list[SourceTypeSpec]:
 
 
 def sync_panel_plugins() -> list[dict]:
-    order = {"ebook": 0, "video": 1, "film": 2, "bookmark": 3}
+    order = {"ebook": 0, "video": 1, "film": 2, "bookmark": 3, "music": 4}
     specs = [s for s in SOURCE_TYPES.values() if s.panel]
     specs.sort(key=lambda s: (order.get(s.panel.domain, 9), 0 if s.panel.sync_mode == "script" else 1))
     return [

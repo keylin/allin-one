@@ -55,10 +55,26 @@ check_env() {
     [ -f "$DEPLOY_DIR/.env" ] || { err "缺少 $DEPLOY_DIR/.env"; exit 1; }
 }
 
+# ---- 生产分支闸（开发部署同机，防功能分支误推生产）----
+# 开发工作树即部署源，同机没有物理隔离。目标为生产目录（/opt/allin-one）时强制 main 分支；
+# 测试实例（DEPLOY_DIR 指向别处）放行任意分支。status/logs 不经 sync_source，不受影响。
+guard_prod_branch() {
+    [ "$DEPLOY_DIR" = "/opt/allin-one" ] || return 0
+    local branch
+    branch=$(git -C "$SRC_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null) || {
+        err "生产部署须在 git 仓库内且能解析分支（当前无法读取）"; exit 1;
+    }
+    if [ "$branch" != "main" ]; then
+        err "生产部署必须从 main 分支，当前在 '$branch'。先合并到 main 再部署；测试实例请用 DEPLOY_DIR 指向非生产目录。"
+        exit 1
+    fi
+}
+
 # ---- 同步源码 ----
 # --delete 让生产目录成为仓库的镜像（仓库里删掉的文件也从生产删掉）；
 # 机器本地文件（.env、compose、证书、数据、备份还原目录）全部排除，不受影响
 sync_source() {
+    guard_prod_branch
     info "同步源码 $SRC_DIR -> $DEPLOY_DIR ..."
     local changed
     changed=$(rsync -ai --delete \
@@ -174,6 +190,7 @@ build_image() {
 
 # ---- 重启 + 迁移 + 健康检查 ----
 restart_services() {
+    ensure_songloft_mounts
     info "重建容器..."
     (cd "$DEPLOY_DIR" && $DC up -d)
     ok "容器已更新"
@@ -221,8 +238,61 @@ PYEOF
     ok "代码卷挂载注入完成"
 }
 
+# 幂等确保 scheduled worker 有 Songloft 行为提取所需的两个只读挂载（D45/D47）。
+# 最小权限：只挂 logs 与 stats 两个子目录，不挂整个 /opt/songloft/data（含密钥的 db 不暴露）。
+# 只注入 allin-worker-scheduled（提取任务跑在 scheduled 队列）；宿主目录不存在则跳过并警告，
+# 任务会按 D47 契约显式失败进健康判定，不静默。
+ensure_songloft_mounts() {
+    local cf="$DEPLOY_DIR/$COMPOSE_FILE"
+    if grep -q "/songloft/logs:ro" "$cf"; then
+        return 0
+    fi
+    if [ ! -d /opt/songloft/data/logs ] || [ ! -d /opt/songloft/data/jsplugins_data/stats/data ]; then
+        warn "Songloft 日志/stats 目录不存在，跳过挂载注入（行为提取任务将显式失败直至就绪）"
+        return 0
+    fi
+    warn "注入 Songloft 只读挂载到 $cf（先备份 .pre-songloft-mounts.bak）"
+    cp "$cf" "$cf.pre-songloft-mounts.bak"
+    # 按 compose 服务名匹配（不依赖 container_name——测试实例容器名与生产不同）
+    if ! python3 - "$cf" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
+lines = open(p).read().split("\n")
+out, cur, done, in_services = [], None, False, False
+for ln in lines:
+    if re.match(r"^\S", ln):
+        in_services = ln.startswith("services:")
+        cur = None
+    m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", ln)
+    if m and in_services:
+        cur = m.group(1)
+    out.append(ln)
+    if re.match(r"^    volumes:\s*$", ln) and cur == "allin-worker-scheduled" and not done:
+        out.append("      - /opt/songloft/data/logs:/songloft/logs:ro")
+        out.append("      - /opt/songloft/data/jsplugins_data/stats/data:/songloft/stats:ro")
+        done = True
+if not done:
+    print("ERROR: 未找到 allin-worker-scheduled 服务的 volumes 块", file=sys.stderr)
+    sys.exit(1)
+open(p, "w").write("\n".join(out))
+print("songloft mounts injected: True")
+PYEOF
+    then
+        err "挂载注入失败（未找到目标服务块），回滚"
+        mv "$cf.pre-songloft-mounts.bak" "$cf"
+        exit 1
+    fi
+    if ! (cd "$DEPLOY_DIR" && $DC config >/dev/null 2>&1); then
+        err "注入后 compose 解析失败，回滚"
+        mv "$cf.pre-songloft-mounts.bak" "$cf"
+        exit 1
+    fi
+    ok "Songloft 只读挂载注入完成"
+}
+
 quick_restart() {
     ensure_code_mounts
+    ensure_songloft_mounts
     info "增量重启应用容器（代码经只读卷挂载，跳过镜像构建）..."
     (cd "$DEPLOY_DIR" && $DC up -d --no-deps --force-recreate $APP_SERVICES)
     ok "应用容器已更新"

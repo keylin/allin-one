@@ -194,8 +194,14 @@ def land_asset_bytes(
     mime: str | None = None,
     filename: str | None = None,
     meta: dict[str, Any] | None = None,
+    force_blob: bool = False,
 ) -> Asset:
-    """把内存字节落地到已有 Asset（按 5MB 阈值分流 bytea vs data/blobs/）"""
+    """把内存字节落地到已有 Asset（按 5MB 阈值分流 bytea vs data/blobs/）
+
+    force_blob（D43）：小文件也走内容地址 blobs——高跨条目重复的资源（如音乐封面，
+    2154 曲目共享 87 张图）用共享 blob 避免数百 MB 重复 bytea 进 PG；
+    引用计数 GC 现成。先例：captures 不看阈值一律 blob。
+    """
     sha = compute_sha256(raw_bytes)
     size = len(raw_bytes)
     old_blob = asset.path
@@ -208,7 +214,7 @@ def land_asset_bytes(
     asset.size = size
     asset.state = "landed"
 
-    if size < settings.INLINE_ASSET_MAX_BYTES:
+    if size < settings.INLINE_ASSET_MAX_BYTES and not force_blob:
         asset.data = raw_bytes
         asset.path = None
     else:
