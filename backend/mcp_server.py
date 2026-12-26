@@ -393,7 +393,7 @@ def list_items(
                 for content, st in rows:
                     m = serialize_music(content, state=st)
                     m.pop("contexts", None)
-                    m.pop("cover_asset_id", None)
+                    m.pop("cover_src", None)
                     m.pop("songloft_url", None)
                     items.append(m)
                 return json.dumps(

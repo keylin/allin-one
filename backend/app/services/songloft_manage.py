@@ -290,7 +290,7 @@ async def playlist_songs(db: Session, pid: int) -> list[dict]:
         by_ext = {c.external_id: (c, st) for c, st in rows}
         cids = [c.id for c, _ in rows]
         covers = {
-            a.content_id: a.id
+            a.content_id: f"/api/assets/blob/{a.path}" if a.path else f"/api/assets/{a.id}"
             for a in db.query(Asset).filter(
                 Asset.content_id.in_(cids), Asset.role == "cover", Asset.state == "landed"
             ).all()
@@ -300,7 +300,7 @@ async def playlist_songs(db: Session, pid: int) -> list[dict]:
             if hit:
                 c, st = hit
                 s["content_id"] = c.id
-                s["cover_asset_id"] = covers.get(c.id)
+                s["cover_src"] = covers.get(c.id)
                 s["favorited_at"] = st.favorited_at.isoformat() if st and st.favorited_at else None
                 s["rating"] = st.rating if st else None
                 s["note"] = st.note if st else None

@@ -565,8 +565,8 @@ onUnmounted(() => {
           >
             <div class="relative aspect-square rounded-xl overflow-hidden bg-gray-100 mb-2">
               <img
-                v-if="t.cover_asset_id"
-                :src="coverUrl(t.cover_asset_id)"
+                v-if="t.cover_src"
+                :src="coverUrl(t.cover_src)"
                 :alt="t.album || t.title"
                 loading="lazy"
                 class="w-full h-full object-cover"
@@ -655,7 +655,7 @@ onUnmounted(() => {
               >
                 <span class="text-xs text-gray-300 tabular-nums w-6 text-right shrink-0">{{ i + 1 }}</span>
                 <div class="w-9 h-9 rounded-lg overflow-hidden bg-gray-100 shrink-0 flex items-center justify-center">
-                  <img v-if="s.cover_asset_id" :src="coverUrl(s.cover_asset_id)" :alt="s.title" loading="lazy" class="w-full h-full object-cover" />
+                  <img v-if="s.cover_src" :src="coverUrl(s.cover_src)" :alt="s.title" loading="lazy" class="w-full h-full object-cover" />
                   <Music v-else class="w-4 h-4 text-gray-300" />
                 </div>
                 <div class="min-w-0 flex-1">

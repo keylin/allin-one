@@ -1,7 +1,7 @@
 """音乐资料库路由（D43）—— /api/music
 
 列表/分面/详情/统计/信号。标记走通用 /api/content/{id}/mark（set:favorite/rating/tags）。
-封面走通用 /api/assets/{asset_id}（鉴权豁免现成，列表返回 cover_asset_id）。
+封面走内容寻址 /api/assets/blob/<sha256>（鉴权豁免现成，列表返回 cover_src；同字节共享 URL，浏览器缓存去重）。
 浏览零外部调用：全部读本地库与已落地资源。
 """
 
@@ -58,10 +58,12 @@ _SORTS = {
 
 
 def _cover_map(db: Session, cids: list[str]) -> dict[str, str]:
+    """content_id → 封面可直读 URL。优先内容寻址 /api/assets/blob/<sha256>：
+    同字节图片跨曲目共用一个 URL（曲库 1305 行仅 ~4 种字节），浏览器缓存天然去重。"""
     if not cids:
         return {}
     return {
-        a.content_id: a.id
+        a.content_id: f"/api/assets/blob/{a.path}" if a.path else f"/api/assets/{a.id}"
         for a in db.query(Asset).filter(
             Asset.content_id.in_(cids), Asset.role == "cover", Asset.state == "landed"
         ).all()
@@ -139,7 +141,7 @@ def list_music(
     data = []
     for c, st in rows:
         d = serialize_music(c, state=st, songloft_base_url=base_url)
-        d["cover_asset_id"] = covers.get(c.id)
+        d["cover_src"] = covers.get(c.id)
         data.append(d)
     return {"code": 0, "data": data, "total": total, "page": page, "page_size": page_size, "message": "ok"}
 
@@ -327,7 +329,7 @@ def music_detail(content_id: str, db: Session = Depends(get_db)):
     st = db.get(ItemState, content_id)
     d = serialize_music(item, state=st, songloft_base_url=manage.get_songloft_base_url(db))
     covers = _cover_map(db, [content_id])
-    d["cover_asset_id"] = covers.get(content_id)
+    d["cover_src"] = covers.get(content_id)
     evs = (
         db.query(ItemEvent)
         .filter(ItemEvent.content_id == content_id, ItemEvent.type == "played")

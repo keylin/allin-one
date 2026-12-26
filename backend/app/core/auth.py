@@ -10,8 +10,9 @@ from app.core.config import settings
 
 # 资源流式传输路径豁免认证：浏览器原生 <video>/<audio>/<img> 标签无法携带自定义 X-API-Key header
 # - GET /api/assets/<hex_id>：路径含不可猜测的 UUID
+# - GET /api/assets/blob/<sha64>：内容寻址读取（同字节跨条目共享 URL，浏览器缓存去重），哈希本身不可猜测
 # - GET /api/content/thumb/<token>：同源封面代理，token 为 urlsafe_b64(已允许主机的封面 URL)，无敏感数据
-_MEDIA_PATH_RE = re.compile(r"^(/api/assets/[a-f0-9]+|/api/content/thumb/[A-Za-z0-9_-]+)$")
+_MEDIA_PATH_RE = re.compile(r"^(/api/assets/(blob/)?[a-f0-9]+|/api/content/thumb/[A-Za-z0-9_-]+)$")
 
 
 class APIKeyMiddleware(BaseHTTPMiddleware):

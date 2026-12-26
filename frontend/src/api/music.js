@@ -67,8 +67,10 @@ export const MUSIC_SORT_OPTIONS = [
   { value: 'artist', label: '艺人' },
 ]
 
-export function coverUrl(assetId) {
-  return assetId ? `/api/assets/${assetId}` : null
+export function coverUrl(src) {
+  // 后端已给可用 URL（内容寻址 /api/assets/blob/<sha>，同字节共享缓存）；兼容裸 asset id
+  if (!src) return null
+  return src.startsWith('/api/') ? src : `/api/assets/${src}`
 }
 
 export function formatDuration(seconds) {

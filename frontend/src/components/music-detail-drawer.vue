@@ -188,7 +188,7 @@ function outcomeMeta(o) {
       <!-- 头部 -->
       <div class="flex gap-4">
         <div class="w-24 h-24 md:w-28 md:h-28 shrink-0 rounded-2xl overflow-hidden bg-gray-100 shadow-sm">
-          <img v-if="detail.cover_asset_id" :src="coverUrl(detail.cover_asset_id)" :alt="detail.album" class="w-full h-full object-cover" />
+          <img v-if="detail.cover_src" :src="coverUrl(detail.cover_src)" :alt="detail.album" class="w-full h-full object-cover" />
           <div v-else class="w-full h-full flex items-center justify-center">
             <Music class="w-9 h-9 text-gray-300" />
           </div>

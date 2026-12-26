@@ -164,7 +164,7 @@ def serialize_music(
         "play_count": sum(c.get("play_count", 0) for c in sl.get("contexts") or []),
         "last_played_at": sl.get("last_played_at"),
         "contexts": sl.get("contexts") or [],
-        "cover_asset_id": None,  # 路由层补（assets role=cover）
+        "cover_src": None,  # 路由层补（内容寻址 /api/assets/blob/<sha>，同字节共享 URL 使浏览器缓存去重）
         "favorited_at": state.favorited_at.isoformat() if state and state.favorited_at else None,
         "rating": state.rating if state else None,
         "tags": list(state.tags) if state and state.tags else [],

@@ -45,6 +45,42 @@ def _parse_range_header(range_header: str, total_size: int) -> tuple[int, int] |
     return start, min(end, total_size - 1)
 
 
+@router.get("/blob/{sha256}")
+def get_asset_blob(
+    sha256: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """按字节哈希读取 blob——同一图片跨条目共享一个 URL，浏览器只下载一次。
+
+    动因（2026-12-26）：音乐封面每曲目一行 asset，1305 行实际只有 4 种字节；
+    per-asset_id URL 使浏览器缓存失效，首屏拉 ~25MB。内容寻址 URL 天然去重
+    （ETag/immutable 与逐 asset 路由一致）。仅服务已落地且文件存在的 blob。
+    """
+    if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Bad sha256")
+    row = (
+        db.query(Asset.mime)
+        .filter(Asset.sha256 == sha256, Asset.state == "landed")
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found or not landed")
+    fp = blob_file_path(sha256)
+    if not fp.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Blob file missing")
+    etag = f'"{sha256}"'
+    cache_headers = {
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "Accept-Ranges": "bytes",
+        "ETag": etag,
+    }
+    inm = request.headers.get("if-none-match")
+    if inm and (inm.strip() == etag or inm.strip().strip('"') == sha256):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=cache_headers)
+    return FileResponse(path=str(fp), media_type=row.mime or "application/octet-stream", headers=cache_headers)
+
+
 @router.get("/{asset_id}")
 def get_asset(
     asset_id: str,

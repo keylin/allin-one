@@ -127,7 +127,8 @@ raw_data     = 见 2.4
 - 实测 Songloft 封面平均 150KB、最大 1.2MB，全库仅 **87 张不同图片**（源端已按内容哈希去重）。`land_asset_bytes` 内联无跨行去重 → 每曲目内联拷贝 ≈ **320MB 重复 bytea 进 PG**（25 倍冗余），列表页读封面压 DB。
 - blob 路由共享存储 ≈ 13MB；引用计数 GC（`assets.path` + `captures.sha256`）现成，删单曲不误收共享 blob。
 - 先例：captures「不看阈值一律 blob」（blob_store 教义）。**这是路由策略选择，不是 schema 改造**，可逆（重新落地即回内联）。落地需给 `land_asset_bytes` 加 force-blob 参数或独立落地函数（代码扩展）。
-- 拉取按 `cover_url` 的 `?v=` 版本哈希去重：同专辑同版本只拉一次；读取走通用 `/api/assets/{asset_id}`（ETag/Range 现成），浏览零外部调用。
+- 拉取按 `cover_url` 的 `?v=` 版本哈希去重：同专辑同版本只拉一次；浏览零外部调用。
+  **读取走内容寻址别名 `/api/assets/blob/<sha256>`（2026-12-26 生产切换后发现）**：每曲目一行 asset 意味着 per-asset_id URL 下 1305 行共享的仅 ~4 种字节图片（大头 738 曲共用一张 769KB 默认封面），浏览器按 URL 缓存不去重 → 首屏 ~25MB 加载缓慢。blob 别名使同字节全库共用一个 immutable URL，4 次下载封顶；`cover_src` 字段承载（旧 `cover_asset_id` 退役），鉴权豁免正则同步放开 `/api/assets/blob/` 段。
 
 ---
 
